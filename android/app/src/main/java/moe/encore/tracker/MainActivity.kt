@@ -1,0 +1,218 @@
+package moe.encore.tracker
+
+import android.Manifest
+import android.app.Activity
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.net.VpnService
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.view.View
+import android.widget.Button
+import android.widget.TextView
+import android.widget.Toast
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.Executors
+
+class MainActivity : Activity() {
+    private val handler = Handler(Looper.getMainLooper())
+    private val pollExecutor = Executors.newSingleThreadExecutor()
+    private lateinit var toggleButton: Button
+    private lateinit var importButton: Button
+    private lateinit var liveMapButton: Button
+    private lateinit var statusText: TextView
+    private lateinit var trafficHint: TextView
+    private lateinit var logToggle: Button
+    private lateinit var logText: TextView
+    private var logVisible = false
+    private var pollInFlight = false
+    private var statusSession: String? = null
+    private var lastStatus: RelayStatus? = null
+
+    private data class RelayStatus(val packets: Long, val text: String)
+
+    private val refresh = object : Runnable {
+        override fun run() {
+            render()
+            handler.postDelayed(this, 1000)
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_main)
+        toggleButton = findViewById(R.id.toggle_button)
+        importButton = findViewById(R.id.import_button)
+        liveMapButton = findViewById(R.id.live_map_button)
+        statusText = findViewById(R.id.status_text)
+        trafficHint = findViewById(R.id.traffic_hint)
+        logToggle = findViewById(R.id.log_toggle)
+        logText = findViewById(R.id.log_text)
+
+        toggleButton.setOnClickListener {
+            if (TrackerState.running) stopTracker() else requestStart()
+        }
+        logToggle.setOnClickListener {
+            logVisible = !logVisible
+            logText.visibility = if (logVisible) View.VISIBLE else View.GONE
+            renderLogs()
+        }
+        importButton.setOnClickListener { openSite { session -> "player/import/$session" } }
+        liveMapButton.setOnClickListener { openSite { session -> "map?tracker=$session" } }
+    }
+
+    private fun openSite(path: (String) -> String) {
+        val session = TrackerState.session ?: return
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://encore.moe/${path(session)}")))
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(this, "No browser is installed", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        handler.post(refresh)
+    }
+
+    override fun onStop() {
+        handler.removeCallbacks(refresh)
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        handler.removeCallbacks(refresh)
+        pollExecutor.shutdownNow()
+        super.onDestroy()
+    }
+
+    private fun requestStart() {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQUEST_NOTIFICATIONS)
+            return
+        }
+        requestVpnConsent()
+    }
+
+    private fun requestVpnConsent() {
+        val consent = VpnService.prepare(this)
+        if (consent == null) startTracker() else startActivityForResult(consent, REQUEST_VPN)
+    }
+
+    private fun startTracker() {
+        startForegroundService(Intent(this, TrackerVpnService::class.java))
+    }
+
+    private fun stopTracker() {
+        startService(Intent(this, TrackerVpnService::class.java).setAction(TrackerVpnService.ACTION_STOP))
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQUEST_NOTIFICATIONS) requestVpnConsent()
+    }
+
+    @Deprecated("VpnService consent uses the platform activity result API")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQUEST_VPN) {
+            if (resultCode == RESULT_OK) startTracker() else TrackerState.stop("VPN permission is required")
+        }
+    }
+
+    private fun render() {
+        val running = TrackerState.running
+        val session = TrackerState.session
+        toggleButton.text = if (running) "Stop" else "Start"
+        importButton.isEnabled = session != null
+        liveMapButton.isEnabled = session != null
+        if (!running) {
+            statusText.text = TrackerState.message
+            trafficHint.visibility = View.GONE
+            statusSession = null
+            lastStatus = null
+        } else {
+            if (statusSession != session) {
+                statusSession = session
+                lastStatus = null
+            }
+            renderStatus()
+        }
+        if (running && session != null && !pollInFlight) {
+            pollInFlight = true
+            pollExecutor.execute {
+                val status = fetchStatus(session)
+                handler.post {
+                    pollInFlight = false
+                    if (!isDestroyed && TrackerState.running && TrackerState.session == session) {
+                        if (status != null) lastStatus = status
+                        renderStatus()
+                    }
+                }
+            }
+        }
+        renderLogs()
+    }
+
+    private fun renderStatus() {
+        val status = lastStatus
+        statusText.text = when {
+            status == null -> "Connecting…"
+            status.packets == 0L -> "Log in to the game"
+            else -> status.text
+        }
+        val noTraffic = SystemClock.elapsedRealtime() - TrackerState.startedAt >= 60_000 &&
+            (status?.packets ?: 0L) == 0L
+        trafficHint.visibility = if (noTraffic) View.VISIBLE else View.GONE
+    }
+
+    private fun renderLogs() {
+        val logs = TrackerState.logSnapshot()
+        logToggle.text = if (logVisible) "Log (${logs.size}) ▾" else "Log (${logs.size}) ▸"
+        if (logVisible) logText.text = if (logs.isEmpty()) "No tracker output yet" else logs.joinToString("\n")
+    }
+
+    private fun fetchStatus(session: String): RelayStatus? {
+        val connection = try {
+            URL("$RELAY_URL/$session/status").openConnection() as HttpURLConnection
+        } catch (_: Exception) {
+            return null
+        }
+        return try {
+            connection.connectTimeout = 3000
+            connection.readTimeout = 3000
+            connection.useCaches = false
+            if (connection.responseCode !in 200..299) return null
+            val body = connection.inputStream.bufferedReader().use { it.readText() }
+            val json = JSONObject(body)
+            val text = if (json.length() == 0) "Tracker is running" else buildString {
+                json.keys().forEach { key ->
+                    if (isNotEmpty()) append('\n')
+                    val value = json.get(key)
+                    append(key).append(": ")
+                    append(if (value is String) value else value.toString())
+                }
+            }
+            RelayStatus(json.optLong("packets"), text)
+        } catch (_: Exception) {
+            null
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    companion object {
+        private const val REQUEST_NOTIFICATIONS = 1
+        private const val REQUEST_VPN = 2
+        private const val RELAY_URL = "https://api-v2.encore.moe/api/map-relay"
+    }
+}

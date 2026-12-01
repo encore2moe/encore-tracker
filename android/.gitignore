@@ -1,0 +1,12 @@
+local.properties
+.gradle/
+build/
+app/build/
+.cxx/
+.externalNativeBuild/
+.idea/
+*.iml
+captures/
+# Built tracker binary (build artifact, never commit it).
+app/src/main/jniLibs/
+keystore.properties

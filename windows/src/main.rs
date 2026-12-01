@@ -1,0 +1,457 @@
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
+use gpui::{
+    App, Application, Bounds, Context, FontWeight, Hsla, SharedString, TitlebarOptions, Window, WindowBounds,
+    WindowOptions, div, prelude::*, px, rgb, size,
+};
+use serde::Deserialize;
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader};
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+static TRACKER: &[u8] = include_bytes!("../tracker/map-tracker.exe.gz");
+fn tracker_len() -> u64 { u32::from_le_bytes(TRACKER[TRACKER.len() - 4..].try_into().unwrap()) as u64 }
+const RELAY: &str = "https://api-v2.encore.moe/api/map-relay";
+const SITE: &str = "https://encore.moe";
+
+const PAGE: u32 = 0x0b0b0d;
+const SURFACE: u32 = 0x131316;
+const BORDER: u32 = 0x2c2c33;
+const TEXT: u32 = 0xecedef;
+const SECONDARY: u32 = 0xb8b8c2;
+const MUTED: u32 = 0x9b9ba7;
+const PRIMARY: u32 = 0x3b82f6;
+const ACTION: u32 = 0x2563eb;
+const ACTION_HOVER: u32 = 0x1d4ed8;
+const LINK: u32 = 0x93c5fd;
+const ERROR: u32 = 0xfca5a5;
+const RAISED: u32 = 0x1a1a1f;
+const CONTROL_BORDER: u32 = 0x62626d;
+const BODY: &str = "Segoe UI";
+const MONO: &str = "Cascadia Mono";
+
+#[derive(Deserialize, Default, Clone)]
+struct Status {
+    packets: i64,
+    done: HashMap<String, bool>,
+    error: String,
+    checklist: Vec<String>,
+    extras: Vec<String>,
+    endgame: Vec<String>,
+    uid: i64,
+    name: String,
+}
+
+fn session_id() -> String {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).expect("operating system RNG");
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn fetch_status(session: &str) -> Option<Status> {
+    let url = format!("{RELAY}/{session}/status");
+    let out = hidden(Command::new("curl.exe").args(["-sf", "--max-time", "5", &url])).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    serde_json::from_slice(&out.stdout).ok()
+}
+
+fn hidden(cmd: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    cmd
+}
+
+fn npcap_ok() -> bool {
+    let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    Path::new(&root).join(r"System32\Npcap\wpcap.dll").exists()
+}
+
+fn install_npcap(dir: &Path) -> Result<(), String> {
+    let page = hidden(Command::new("curl.exe").args(["-sL", "https://npcap.com/"])).output().map_err(|e| e.to_string())?;
+    let page = String::from_utf8_lossy(&page.stdout);
+    let name = page
+        .split("dist/")
+        .skip(1)
+        .filter_map(|s| s.split('"').next())
+        .find(|s| s.starts_with("npcap-") && s.ends_with(".exe"))
+        .unwrap_or("npcap-1.90.exe")
+        .to_string();
+    let exe = dir.join(&name);
+    let url = format!("https://npcap.com/dist/{name}");
+    let ok = hidden(Command::new("curl.exe").args(["-sfL", "-o"]).arg(&exe).arg(&url)).status().map_err(|e| e.to_string())?;
+    if !ok.success() {
+        return Err(format!("Could not download {url}. Press Start capture to try again."));
+    }
+    let run = format!("Start-Process -Verb RunAs -Wait -FilePath '{}'", exe.display());
+    let _ = hidden(Command::new("powershell.exe").args(["-NoProfile", "-Command", &run])).status();
+    if npcap_ok() { Ok(()) } else { Err("Npcap was not installed. Press Start capture to try again.".into()) }
+}
+
+struct Tracker {
+    child: Option<Child>,
+    want: bool, // start once Npcap finishes installing
+    installing: Arc<AtomicBool>,
+    status: Option<Status>,
+    started_at: Option<Instant>,
+    last_log: Arc<Mutex<String>>,
+    session: String,
+}
+
+impl Tracker {
+    fn start(&mut self) {
+        let dir = std::env::temp_dir().join("encore-tracker");
+        let exe = dir.join("map-tracker.exe");
+        let _ = std::fs::create_dir_all(&dir);
+        self.last_log.lock().unwrap().clear();
+        self.want = !npcap_ok();
+        if self.want {
+            if !self.installing.swap(true, Ordering::SeqCst) {
+                let (log, flag) = (self.last_log.clone(), self.installing.clone());
+                *log.lock().unwrap() = "Downloading Npcap, the capture driver.".into();
+                std::thread::spawn(move || {
+                    *log.lock().unwrap() = install_npcap(&dir).err().unwrap_or_else(|| "Npcap installed.".into());
+                    flag.store(false, Ordering::SeqCst);
+                });
+            }
+            return;
+        }
+        if std::fs::metadata(&exe).map(|m| m.len()).ok() != Some(tracker_len()) {
+            let unpack = std::fs::File::create(&exe).and_then(|mut f| std::io::copy(&mut flate2::read::GzDecoder::new(TRACKER), &mut f));
+            if let Err(e) = unpack {
+                *self.last_log.lock().unwrap() = format!("cannot unpack tracker: {e}");
+                return;
+            }
+        }
+        let mut cmd = Command::new(&exe);
+        hidden(&mut cmd)
+            .args(["-ui=false", "-stdin-exit", "-relay", RELAY, "-relay-session", &self.session])
+            .current_dir(&dir)
+            .stdin(Stdio::piped()) // The tracker exits when its stdin closes.
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        match cmd.spawn() {
+            Ok(mut child) => {
+                let log = self.last_log.clone();
+                let stderr = child.stderr.take().unwrap();
+                std::thread::spawn(move || {
+                    for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                        *log.lock().unwrap() = line.get(20..).unwrap_or(&line).to_string();
+                    }
+                });
+                self.child = Some(child);
+                self.started_at = Some(Instant::now());
+            }
+            Err(e) => *self.last_log.lock().unwrap() = format!("cannot start tracker: {e}"),
+        }
+    }
+
+    fn stop(&mut self) {
+        self.want = false;
+        self.last_log.lock().unwrap().clear();
+        if let Some(mut c) = self.child.take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        self.status = None;
+        self.started_at = None;
+    }
+
+    fn running(&mut self) -> bool {
+        match &mut self.child {
+            Some(c) => c.try_wait().ok().flatten().is_none(),
+            None => false,
+        }
+    }
+}
+
+fn color(hex: u32) -> Hsla {
+    rgb(hex).into()
+}
+
+fn panel(title: &str, aside: Option<String>) -> gpui::Div {
+    div()
+        .flex()
+        .flex_col()
+        .p_6()
+        .bg(color(SURFACE))
+        .border_1()
+        .border_color(color(BORDER))
+        .rounded(px(4.))
+        .child(
+            div()
+                .flex()
+                .items_baseline()
+                .justify_between()
+                .pb_4()
+                .mb_2()
+                .border_b_1()
+                .border_color(color(BORDER))
+                .child(div().text_xl().font_weight(FontWeight::MEDIUM).child(title.to_string()))
+                .children(aside.map(|a| div().text_xs().text_color(color(MUTED)).font_family(MONO).child(a))),
+        )
+}
+
+fn row(label: &str, value: impl IntoElement, last: bool) -> impl IntoElement {
+    let r = div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_4()
+        .py_3()
+        .child(div().text_color(color(MUTED)).child(label.to_string()))
+        .child(value);
+    if last { r } else { r.border_b_1().border_color(color(BORDER)) }
+}
+
+fn received(on: bool) -> impl IntoElement {
+    div()
+        .text_xs()
+        .font_family(MONO)
+        .text_color(color(if on { LINK } else { MUTED }))
+        .child(if on { "received" } else { "waiting" })
+}
+
+fn chips(title: &str, note: &str, items: &[String], done: &HashMap<String, bool>) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .pt_4()
+        .child(
+            div()
+                .flex()
+                .gap_2()
+                .text_sm()
+                .child(div().font_weight(FontWeight::MEDIUM).child(title.to_string()))
+                .child(div().text_color(color(MUTED)).child(note.to_string())),
+        )
+        .child(div().flex().flex_wrap().gap_2().children(items.iter().map(|n| {
+            let on = done.get(n).copied().unwrap_or(false);
+            div()
+                .flex()
+                .gap_2()
+                .items_center()
+                .px_3()
+                .py_1()
+                .bg(color(RAISED))
+                .border_1()
+                .border_color(color(if on { PRIMARY } else { BORDER }))
+                .rounded(px(4.))
+                .text_color(color(if on { TEXT } else { MUTED }))
+                .child(n.clone())
+                .child(div().text_xs().font_family(MONO).child(if on { "✓" } else { "–" }))
+        })))
+}
+
+fn button(id: &'static str, label: &str, primary: bool) -> gpui::Stateful<gpui::Div> {
+    let b = div()
+        .id(id)
+        .h(px(36.))
+        .px_4()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.))
+        .cursor_pointer()
+        .font_weight(FontWeight::MEDIUM)
+        .child(label.to_string());
+    if primary {
+        b.bg(color(ACTION)).text_color(gpui::white()).hover(|s| s.bg(color(ACTION_HOVER)))
+    } else {
+        b.border_1().border_color(color(CONTROL_BORDER)).hover(|s| s.bg(color(RAISED)))
+    }
+}
+
+impl Render for Tracker {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let running = self.running();
+        let s = self.status.clone().unwrap_or_default();
+        let got = s.checklist.iter().filter(|n| s.done.get(*n).copied().unwrap_or(false)).count();
+        let total = s.checklist.len();
+        let complete = running && total > 0 && got == total;
+        let log = self.last_log.lock().unwrap().clone();
+        let installing = self.installing.load(Ordering::SeqCst);
+        let no_traffic = running
+            && self.started_at.is_some_and(|at| at.elapsed() >= Duration::from_secs(60))
+            && self.status.as_ref().map_or(true, |status| status.packets == 0);
+
+        let (state, state_color): (String, u32) = if !s.error.is_empty() {
+            (format!("Capture failed: {}", s.error), ERROR)
+        } else if installing {
+            ("Installing Npcap…".into(), SECONDARY)
+        } else if !running {
+            ("Stopped".into(), MUTED)
+        } else if self.status.is_none() {
+            ("Connecting…".into(), SECONDARY)
+        } else if s.packets == 0 {
+            ("Log in to the game".into(), TEXT)
+        } else if complete {
+            ("Ready to import".into(), LINK)
+        } else if s.uid != 0 {
+            ("Receiving account data".into(), TEXT)
+        } else {
+            ("Log in to the game".into(), TEXT)
+        };
+        let player_url = format!("{SITE}/player/import/{}", self.session);
+        let map_url = format!("{SITE}/map?tracker={}", self.session);
+        let dash = || "—".to_string();
+        let value = |v: String| div().text_color(color(TEXT)).child(v);
+        let note = if installing {
+            Some((format!("{log} Accept the Windows prompt and click through the Npcap installer; capture starts when it finishes."), SECONDARY))
+        } else if !s.error.is_empty() {
+            Some((s.error.clone(), ERROR))
+        } else if !running && !log.is_empty() {
+            Some((log, ERROR))
+        } else if no_traffic {
+            Some(("No game traffic seen yet. Log in to the game, or log out and back in. If this continues, close VPN apps (Cloudflare WARP etc.) and try again.".into(), ERROR))
+        } else {
+            None
+        };
+
+        let session = panel("Session", None)
+            .w(px(320.))
+            .flex_none()
+            .child(row("Status", div().text_color(color(state_color)).child(state), false))
+            .child(row("Player", value(if s.name.is_empty() { dash() } else { s.name.clone() }), false))
+            .child(row("UID", value(if s.uid == 0 { dash() } else { s.uid.to_string() }).font_family(MONO), false))
+            .child(row("Packets", value(s.packets.to_string()).font_family(MONO), true))
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .flex_wrap()
+                    .pt_4()
+                    .child(
+                        button("toggle", if running { "Stop capture" } else { "Start capture" }, !running && !complete)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if this.running() { this.stop() } else { this.start() }
+                                cx.notify();
+                            })),
+                    )
+                    .children(running.then(|| {
+                        let url = map_url.clone();
+                        button("live-map", "Live map", false).on_click(move |_, _, cx| cx.open_url(&url))
+                    }))
+                    .children((running && (complete || s.uid != 0)).then(|| {
+                        let url = player_url.clone();
+                        button("import", "Import", true).on_click(move |_, _, cx| cx.open_url(&url))
+                    })),
+            )
+            .children(note.map(|(text, tint)| div().pt_4().text_xs().text_color(color(tint)).child(text)));
+
+        let bar_width = if total == 0 { 0. } else { got as f32 / total as f32 };
+        let account = panel("Account data", Some(format!("{got} / {total}")))
+            .flex_1()
+            .min_w(px(0.))
+            .child(
+                div()
+                    .h(px(4.))
+                    .mb_2()
+                    .rounded(px(2.))
+                    .bg(color(RAISED))
+                    .child(div().h_full().rounded(px(2.)).bg(color(PRIMARY)).w(gpui::relative(bar_width))),
+            )
+            .children(s.checklist.iter().enumerate().map(|(i, n)| {
+                row(n, received(s.done.get(n).copied().unwrap_or(false)), i + 1 == total)
+            }))
+            .child(chips("Extras", "sent at login", &s.extras, &s.done))
+            .child(chips("Endgame modes", "open each one in game", &s.endgame, &s.done));
+
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(color(PAGE))
+            .text_color(color(TEXT))
+            .text_sm()
+            .font_family(BODY)
+            .child(
+                div()
+                    .h(px(52.))
+                    .px_6()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .bg(color(SURFACE))
+                    .border_b_1()
+                    .border_color(color(BORDER))
+                    .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("encore.moe"))
+                    .child(div().text_color(color(MUTED)).child("Tracker"))
+                    .child(div().flex_1())
+                    .child({
+                        let url = SITE.to_string();
+                        div()
+                            .id("site")
+                            .text_xs()
+                            .text_color(color(LINK))
+                            .cursor_pointer()
+                            .hover(|s| s.underline())
+                            .child("encore.moe ↗")
+                            .on_click(move |_, _, cx| cx.open_url(&url))
+                    }),
+            )
+            .child(
+                div()
+                    .id("body")
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .p_8()
+                    .child(div().flex().items_start().gap_6().child(session).child(account)),
+            )
+    }
+}
+
+fn main() {
+    Application::new().run(|cx: &mut App| {
+        cx.on_window_closed(|cx| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
+        let bounds = Bounds::centered(None, size(px(980.), px(700.)), cx);
+        cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(TitlebarOptions { title: Some(SharedString::from("encore.moe Tracker")), ..Default::default() }),
+                ..Default::default()
+            },
+            |_, cx| {
+                cx.new(|cx| {
+                    let session = session_id();
+                    let mut t = Tracker { child: None, want: false, installing: Arc::default(), status: None, started_at: None, last_log: Arc::default(), session: session.clone() };
+                    t.start();
+                    cx.spawn(async move |this, cx| loop {
+                        cx.background_executor().timer(Duration::from_secs(1)).await;
+                        let polled = session.clone();
+                        let status = cx.background_executor().spawn(async move { fetch_status(&polled) }).await;
+                        if this.update(cx, |t: &mut Tracker, cx: &mut Context<Tracker>| {
+                            if t.want && !t.installing.load(Ordering::SeqCst) && npcap_ok() {
+                                t.start();
+                            }
+                            if status.is_some() || !t.running() {
+                                t.status = status;
+                            }
+                            cx.notify();
+                        }).is_err() {
+                            break;
+                        }
+                    })
+                    .detach();
+                    t
+                })
+            },
+        )
+        .unwrap();
+        cx.activate(true);
+    });
+}

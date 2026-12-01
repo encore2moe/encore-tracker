@@ -1,8 +1,8 @@
 # encore-tracker
 
-Desktop window for the encore.moe map tracker, built with [GPUI](https://gpui.rs/).
+Windows desktop app for the encore.moe map tracker, built with [GPUI](https://gpui.rs/).
 
-Capture needs [Npcap](https://npcap.com/). If it is missing, the app downloads the current installer from
-npcap.com and runs it elevated; the user accepts the Windows prompt and clicks through it (the free Npcap has no
-silent install), then capture starts by itself. The C runtime is linked statically, so nothing else is needed.
-
+Capture requires [Npcap](https://npcap.com/). If it's missing, the app downloads the current installer from
+npcap.com and runs it as administrator. The free installer has no silent mode. Accept the Windows prompt
+and finish the installer. Capture starts when installation finishes. The app links the C runtime statically,
+so you don't need the Visual C++ Redistributable.

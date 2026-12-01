@@ -1,0 +1,21 @@
+[package]
+name = "encore-tracker"
+version = "0.1.0"
+edition = "2024"
+
+[build-dependencies]
+embed-resource = "3.0.12"
+
+[dependencies]
+flate2 = "1.1.11"
+getrandom = "0.4.3"
+gpui = "0.2.2"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
