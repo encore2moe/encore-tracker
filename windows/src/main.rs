@@ -22,6 +22,9 @@ static TRACKER: &[u8] = include_bytes!("../tracker/map-tracker.exe.gz");
 fn tracker_len() -> u64 { u32::from_le_bytes(TRACKER[TRACKER.len() - 4..].try_into().unwrap()) as u64 }
 const RELAY: &str = "https://api-v2.encore.moe/api/map-relay";
 const SITE: &str = "https://encore.moe";
+const VERSION: &str = "1.0.4";
+const UPDATE_API: &str = "https://api-v2.encore.moe/api/tracker-update";
+const RELEASES: &str = "https://github.com/encore2moe/encore-tracker/releases/latest";
 const CURL: &str = if cfg!(windows) { "curl.exe" } else { "curl" };
 #[cfg(not(windows))]
 const TRACKER_BIN: &str = "map-tracker-linux-amd64";
@@ -61,12 +64,20 @@ fn session_id() -> String {
 }
 
 fn fetch_status(session: &str) -> Option<Status> {
-    let url = format!("{RELAY}/{session}/status");
+    let url = format!("{RELAY}/{session}/status?version={VERSION}");
     let out = hidden(Command::new(CURL).args(["-sf", "--max-time", "5", &url])).output().ok()?;
     if !out.status.success() {
         return None;
     }
     serde_json::from_slice(&out.stdout).ok()
+}
+
+fn fetch_update() -> Option<String> {
+    let url = format!("{UPDATE_API}?version={VERSION}");
+    let out = hidden(Command::new(CURL).args(["-sf", "--max-time", "5", &url])).output().ok()?;
+    let response = std::str::from_utf8(&out.stdout).ok()?.trim();
+    (out.status.success() && response.split('.').count() == 3 && response.split('.').all(|part| part.parse::<u32>().is_ok()))
+        .then(|| response.to_owned())
 }
 
 fn hidden(cmd: &mut Command) -> &mut Command {
@@ -113,6 +124,7 @@ struct Tracker {
     #[cfg(windows)]
     installing: Arc<AtomicBool>,
     status: Option<Status>,
+    update_version: Option<String>,
     started_at: Option<Instant>,
     last_log: Arc<Mutex<String>>,
     session: String,
@@ -342,7 +354,7 @@ impl Render for Tracker {
         } else {
             ("Log in to the game".into(), TEXT)
         };
-        let player_url = format!("{SITE}/player/import/{}", self.session);
+        let player_url = format!("{SITE}/player/import/{}?trackerVersion={VERSION}", self.session);
         let map_url = format!("{SITE}/map?tracker={}", self.session);
         let dash = || "—".to_string();
         let value = |v: String| div().text_color(color(TEXT)).child(v);
@@ -430,6 +442,10 @@ impl Render for Tracker {
                     .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("encore.moe"))
                     .child(div().text_color(color(MUTED)).child("Tracker"))
                     .child(div().flex_1())
+                    .children(self.update_version.as_ref().map(|version| {
+                        button("tracker-update", &format!("Update available · v{version}"), false)
+                            .on_click(|_, _, cx| cx.open_url(RELEASES))
+                    }))
                     .child({
                         let url = SITE.to_string();
                         div()
@@ -478,11 +494,22 @@ fn main() {
                         #[cfg(windows)]
                         installing: Arc::default(),
                         status: None,
+                        update_version: None,
                         started_at: None,
                         last_log: Arc::default(),
                         session: session.clone(),
                     };
                     t.start();
+                    cx.spawn(async move |this, cx| loop {
+                        let version = cx.background_executor().spawn(async { fetch_update() }).await;
+                        if this.update(cx, |t: &mut Tracker, cx: &mut Context<Tracker>| {
+                            t.update_version = version;
+                            cx.notify();
+                        }).is_err() {
+                            break;
+                        }
+                        cx.background_executor().timer(Duration::from_secs(15 * 60)).await;
+                    }).detach();
                     cx.spawn(async move |this, cx| loop {
                         cx.background_executor().timer(Duration::from_secs(1)).await;
                         let polled = session.clone();

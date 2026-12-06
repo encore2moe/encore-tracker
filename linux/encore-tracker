@@ -3,10 +3,19 @@ set -eu
 
 directory=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 tracker="$directory/map-tracker-linux-amd64"
+version=1.0.4
 
 case ${1-} in
     -l|-h|-help|--help) exec "$tracker" "$@" ;;
 esac
+
+if command -v curl >/dev/null 2>&1; then
+    latest=$(curl -fsS --max-time 3 "https://api-v2.encore.moe/api/tracker-update?version=$version" 2>/dev/null) || latest=
+    case "$latest" in
+        ''|*[!0-9.]*) ;;
+        *) printf 'Tracker update v%s available: https://github.com/encore2moe/encore-tracker/releases/latest\n' "$latest" >&2 ;;
+    esac
+fi
 
 session=$(od -An -N 16 -tx1 /dev/urandom | tr -d '[:space:]')
 if [ "${#session}" -ne 32 ]; then
@@ -14,6 +23,6 @@ if [ "${#session}" -ne 32 ]; then
     exit 1
 fi
 
-printf 'Private import link %s\n' "https://encore.moe/player/import/$session"
+printf 'Private import link %s\n' "https://encore.moe/player/import/$session?trackerVersion=$version"
 printf 'Private Live Map link %s\n' "https://encore.moe/map?tracker=$session"
 exec "$tracker" -ui=false -relay https://api-v2.encore.moe/api/map-relay -relay-session "$session" "$@"

@@ -10,6 +10,7 @@
     <string name="stopped">Stopped</string>
     <string name="log">Log ▸</string>
     <string name="open_import">Open encore.moe import</string>
+    <string name="update_available">Update available · v%1$s</string>
     <string name="open_live_map">Open live map</string>
     <string name="no_traffic_hint">No game traffic yet. Log in, or log out and back in. If this continues, close other VPN apps: Android allows only one VPN at a time.</string>
     <string name="notification_channel">Tracker</string>

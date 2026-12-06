@@ -27,6 +27,7 @@ class MainActivity : Activity() {
     private lateinit var toggleButton: Button
     private lateinit var importButton: Button
     private lateinit var liveMapButton: Button
+    private lateinit var updateButton: Button
     private lateinit var statusText: TextView
     private lateinit var trafficHint: TextView
     private lateinit var logToggle: Button
@@ -35,6 +36,7 @@ class MainActivity : Activity() {
     private var pollInFlight = false
     private var statusSession: String? = null
     private var lastStatus: RelayStatus? = null
+    private val version by lazy { packageManager.getPackageInfo(packageName, 0).versionName.orEmpty() }
 
     private data class RelayStatus(val packets: Long, val text: String)
 
@@ -51,6 +53,7 @@ class MainActivity : Activity() {
         toggleButton = findViewById(R.id.toggle_button)
         importButton = findViewById(R.id.import_button)
         liveMapButton = findViewById(R.id.live_map_button)
+        updateButton = findViewById(R.id.update_button)
         statusText = findViewById(R.id.status_text)
         trafficHint = findViewById(R.id.traffic_hint)
         logToggle = findViewById(R.id.log_toggle)
@@ -64,14 +67,19 @@ class MainActivity : Activity() {
             logText.visibility = if (logVisible) View.VISIBLE else View.GONE
             renderLogs()
         }
-        importButton.setOnClickListener { openSite { session -> "player/import/$session" } }
+        importButton.setOnClickListener { openSite { session -> "player/import/$session?trackerVersion=$version" } }
         liveMapButton.setOnClickListener { openSite { session -> "map?tracker=$session" } }
+        updateButton.setOnClickListener { openUrl(RELEASES) }
     }
 
     private fun openSite(path: (String) -> String) {
         val session = TrackerState.session ?: return
+        openUrl("https://encore.moe/${path(session)}")
+    }
+
+    private fun openUrl(url: String) {
         try {
-            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://encore.moe/${path(session)}")))
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
         } catch (_: ActivityNotFoundException) {
             Toast.makeText(this, "No browser is installed", Toast.LENGTH_SHORT).show()
         }
@@ -79,6 +87,15 @@ class MainActivity : Activity() {
 
     override fun onStart() {
         super.onStart()
+        pollExecutor.execute {
+            val latest = fetchText("$UPDATE_API?version=$version")?.trim()?.takeIf { RELEASE_VERSION.matches(it) }
+            handler.post {
+                if (!isDestroyed) {
+                    updateButton.visibility = if (latest == null) View.GONE else View.VISIBLE
+                    if (latest != null) updateButton.text = getString(R.string.update_available, latest)
+                }
+            }
+        }
         handler.post(refresh)
     }
 
@@ -181,9 +198,9 @@ class MainActivity : Activity() {
         if (logVisible) logText.text = if (logs.isEmpty()) "No tracker output yet" else logs.joinToString("\n")
     }
 
-    private fun fetchStatus(session: String): RelayStatus? {
+    private fun fetchText(url: String): String? {
         val connection = try {
-            URL("$RELAY_URL/$session/status").openConnection() as HttpURLConnection
+            URL(url).openConnection() as HttpURLConnection
         } catch (_: Exception) {
             return null
         }
@@ -192,7 +209,17 @@ class MainActivity : Activity() {
             connection.readTimeout = 3000
             connection.useCaches = false
             if (connection.responseCode !in 200..299) return null
-            val body = connection.inputStream.bufferedReader().use { it.readText() }
+            connection.inputStream.bufferedReader().use { it.readText() }
+        } catch (_: Exception) {
+            null
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun fetchStatus(session: String): RelayStatus? {
+        val body = fetchText("$RELAY_URL/$session/status?version=$version") ?: return null
+        return try {
             val json = JSONObject(body)
             val endgame = json.optJSONArray("endgame")
             val done = json.optJSONObject("done")
@@ -217,8 +244,6 @@ class MainActivity : Activity() {
             RelayStatus(json.optLong("packets"), text)
         } catch (_: Exception) {
             null
-        } finally {
-            connection.disconnect()
         }
     }
 
@@ -226,5 +251,8 @@ class MainActivity : Activity() {
         private const val REQUEST_NOTIFICATIONS = 1
         private const val REQUEST_VPN = 2
         private const val RELAY_URL = "https://api-v2.encore.moe/api/map-relay"
+        private const val UPDATE_API = "https://api-v2.encore.moe/api/tracker-update"
+        private const val RELEASES = "https://github.com/encore2moe/encore-tracker/releases/latest"
+        private val RELEASE_VERSION = Regex("[0-9]+\\.[0-9]+\\.[0-9]+")
     }
 }
