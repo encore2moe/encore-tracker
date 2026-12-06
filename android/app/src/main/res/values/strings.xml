@@ -1,9 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">encore.moe Tracker</string>
-    <string name="instructions">Start the tracker before logging in to the game. Leave it running while you play.</string>
+    <string name="instructions">Start the tracker before logging in to the game. Leave it running while you play. For Hologram records, open Tactical Hologram before importing.</string>
     <string name="start">Start</string>
     <string name="status">Status</string>
+    <string name="endgame_modes">Endgame modes</string>
+    <string name="mode_recorded">%1$s · recorded</string>
+    <string name="mode_waiting">%1$s · waiting</string>
     <string name="stopped">Stopped</string>
     <string name="log">Log ▸</string>
     <string name="open_import">Open encore.moe import</string>

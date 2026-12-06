@@ -7,16 +7,24 @@ use gpui::{
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
+#[cfg(windows)]
 use std::path::Path;
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+#[cfg(windows)]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+#[cfg(windows)]
 static TRACKER: &[u8] = include_bytes!("../tracker/map-tracker.exe.gz");
+#[cfg(windows)]
 fn tracker_len() -> u64 { u32::from_le_bytes(TRACKER[TRACKER.len() - 4..].try_into().unwrap()) as u64 }
 const RELAY: &str = "https://api-v2.encore.moe/api/map-relay";
 const SITE: &str = "https://encore.moe";
+const CURL: &str = if cfg!(windows) { "curl.exe" } else { "curl" };
+#[cfg(not(windows))]
+const TRACKER_BIN: &str = "map-tracker-linux-amd64";
 
 const PAGE: u32 = 0x0b0b0d;
 const SURFACE: u32 = 0x131316;
@@ -31,8 +39,8 @@ const LINK: u32 = 0x93c5fd;
 const ERROR: u32 = 0xfca5a5;
 const RAISED: u32 = 0x1a1a1f;
 const CONTROL_BORDER: u32 = 0x62626d;
-const BODY: &str = "Segoe UI";
-const MONO: &str = "Cascadia Mono";
+const BODY: &str = if cfg!(windows) { "Segoe UI" } else { "DejaVu Sans" };
+const MONO: &str = if cfg!(windows) { "Cascadia Mono" } else { "DejaVu Sans Mono" };
 
 #[derive(Deserialize, Default, Clone)]
 struct Status {
@@ -54,7 +62,7 @@ fn session_id() -> String {
 
 fn fetch_status(session: &str) -> Option<Status> {
     let url = format!("{RELAY}/{session}/status");
-    let out = hidden(Command::new("curl.exe").args(["-sf", "--max-time", "5", &url])).output().ok()?;
+    let out = hidden(Command::new(CURL).args(["-sf", "--max-time", "5", &url])).output().ok()?;
     if !out.status.success() {
         return None;
     }
@@ -70,13 +78,15 @@ fn hidden(cmd: &mut Command) -> &mut Command {
     cmd
 }
 
+#[cfg(windows)]
 fn npcap_ok() -> bool {
     let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
     Path::new(&root).join(r"System32\Npcap\wpcap.dll").exists()
 }
 
+#[cfg(windows)]
 fn install_npcap(dir: &Path) -> Result<(), String> {
-    let page = hidden(Command::new("curl.exe").args(["-sL", "https://npcap.com/"])).output().map_err(|e| e.to_string())?;
+    let page = hidden(Command::new(CURL).args(["-sL", "https://npcap.com/"])).output().map_err(|e| e.to_string())?;
     let page = String::from_utf8_lossy(&page.stdout);
     let name = page
         .split("dist/")
@@ -87,7 +97,7 @@ fn install_npcap(dir: &Path) -> Result<(), String> {
         .to_string();
     let exe = dir.join(&name);
     let url = format!("https://npcap.com/dist/{name}");
-    let ok = hidden(Command::new("curl.exe").args(["-sfL", "-o"]).arg(&exe).arg(&url)).status().map_err(|e| e.to_string())?;
+    let ok = hidden(Command::new(CURL).args(["-sfL", "-o"]).arg(&exe).arg(&url)).status().map_err(|e| e.to_string())?;
     if !ok.success() {
         return Err(format!("Could not download {url}. Press Start capture to try again."));
     }
@@ -98,7 +108,9 @@ fn install_npcap(dir: &Path) -> Result<(), String> {
 
 struct Tracker {
     child: Option<Child>,
+    #[cfg(windows)]
     want: bool, // start once Npcap finishes installing
+    #[cfg(windows)]
     installing: Arc<AtomicBool>,
     status: Option<Status>,
     started_at: Option<Instant>,
@@ -107,11 +119,11 @@ struct Tracker {
 }
 
 impl Tracker {
-    fn start(&mut self) {
+    #[cfg(windows)]
+    fn prepare_tracker(&mut self) -> Option<PathBuf> {
         let dir = std::env::temp_dir().join("encore-tracker");
         let exe = dir.join("map-tracker.exe");
         let _ = std::fs::create_dir_all(&dir);
-        self.last_log.lock().unwrap().clear();
         self.want = !npcap_ok();
         if self.want {
             if !self.installing.swap(true, Ordering::SeqCst) {
@@ -122,19 +134,42 @@ impl Tracker {
                     flag.store(false, Ordering::SeqCst);
                 });
             }
-            return;
+            return None;
         }
         if std::fs::metadata(&exe).map(|m| m.len()).ok() != Some(tracker_len()) {
             let unpack = std::fs::File::create(&exe).and_then(|mut f| std::io::copy(&mut flate2::read::GzDecoder::new(TRACKER), &mut f));
             if let Err(e) = unpack {
                 *self.last_log.lock().unwrap() = format!("cannot unpack tracker: {e}");
-                return;
+                return None;
             }
         }
+        Some(exe)
+    }
+
+    #[cfg(not(windows))]
+    fn prepare_tracker(&mut self) -> Option<PathBuf> {
+        match std::env::current_exe() {
+            Ok(app) => {
+                let exe = app.with_file_name(TRACKER_BIN);
+                if exe.is_file() {
+                    return Some(exe);
+                }
+                *self.last_log.lock().unwrap() = format!("Place {TRACKER_BIN} next to encore-tracker, then click Start capture.");
+            }
+            Err(e) => *self.last_log.lock().unwrap() = format!("Cannot locate encore-tracker: {e}"),
+        }
+        None
+    }
+
+    fn start(&mut self) {
+        self.last_log.lock().unwrap().clear();
+        let Some(exe) = self.prepare_tracker() else {
+            return;
+        };
         let mut cmd = Command::new(&exe);
         hidden(&mut cmd)
             .args(["-ui=false", "-stdin-exit", "-relay", RELAY, "-relay-session", &self.session])
-            .current_dir(&dir)
+            .current_dir(exe.parent().unwrap())
             .stdin(Stdio::piped()) // The tracker exits when its stdin closes.
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
@@ -155,7 +190,10 @@ impl Tracker {
     }
 
     fn stop(&mut self) {
-        self.want = false;
+        #[cfg(windows)]
+        {
+            self.want = false;
+        }
         self.last_log.lock().unwrap().clear();
         if let Some(mut c) = self.child.take() {
             let _ = c.kill();
@@ -279,7 +317,10 @@ impl Render for Tracker {
         let total = s.checklist.len();
         let complete = running && total > 0 && got == total;
         let log = self.last_log.lock().unwrap().clone();
+        #[cfg(windows)]
         let installing = self.installing.load(Ordering::SeqCst);
+        #[cfg(not(windows))]
+        let installing = false;
         let no_traffic = running
             && self.started_at.is_some_and(|at| at.elapsed() >= Duration::from_secs(60))
             && self.status.as_ref().map_or(true, |status| status.packets == 0);
@@ -311,6 +352,8 @@ impl Render for Tracker {
             Some((s.error.clone(), ERROR))
         } else if !running && !log.is_empty() {
             Some((log, ERROR))
+        } else if complete {
+            Some(("Click Open import to finish on encore.moe.".into(), LINK))
         } else if no_traffic {
             Some(("No game traffic seen yet. Log in to the game, or log out and back in. If this continues, close VPN apps (Cloudflare WARP etc.) and try again.".into(), ERROR))
         } else {
@@ -343,7 +386,7 @@ impl Render for Tracker {
                     }))
                     .children((running && (complete || s.uid != 0)).then(|| {
                         let url = player_url.clone();
-                        button("import", "Import", true).on_click(move |_, _, cx| cx.open_url(&url))
+                        button("import", "Open import", true).on_click(move |_, _, cx| cx.open_url(&url))
                     })),
             )
             .children(note.map(|(text, tint)| div().pt_4().text_xs().text_color(color(tint)).child(text)));
@@ -428,13 +471,24 @@ fn main() {
             |_, cx| {
                 cx.new(|cx| {
                     let session = session_id();
-                    let mut t = Tracker { child: None, want: false, installing: Arc::default(), status: None, started_at: None, last_log: Arc::default(), session: session.clone() };
+                    let mut t = Tracker {
+                        child: None,
+                        #[cfg(windows)]
+                        want: false,
+                        #[cfg(windows)]
+                        installing: Arc::default(),
+                        status: None,
+                        started_at: None,
+                        last_log: Arc::default(),
+                        session: session.clone(),
+                    };
                     t.start();
                     cx.spawn(async move |this, cx| loop {
                         cx.background_executor().timer(Duration::from_secs(1)).await;
                         let polled = session.clone();
                         let status = cx.background_executor().spawn(async move { fetch_status(&polled) }).await;
                         if this.update(cx, |t: &mut Tracker, cx: &mut Context<Tracker>| {
+                            #[cfg(windows)]
                             if t.want && !t.installing.load(Ordering::SeqCst) && npcap_ok() {
                                 t.start();
                             }

@@ -1,0 +1,19 @@
+#!/bin/sh
+set -eu
+
+directory=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+tracker="$directory/map-tracker-linux-amd64"
+
+case ${1-} in
+    -l|-h|-help|--help) exec "$tracker" "$@" ;;
+esac
+
+session=$(od -An -N 16 -tx1 /dev/urandom | tr -d '[:space:]')
+if [ "${#session}" -ne 32 ]; then
+    printf 'Could not create a tracker session.\n' >&2
+    exit 1
+fi
+
+printf 'Private import link %s\n' "https://encore.moe/player/import/$session"
+printf 'Private Live Map link %s\n' "https://encore.moe/map?tracker=$session"
+exec "$tracker" -ui=false -relay https://api-v2.encore.moe/api/map-relay -relay-session "$session" "$@"

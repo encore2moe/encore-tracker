@@ -194,12 +194,24 @@ class MainActivity : Activity() {
             if (connection.responseCode !in 200..299) return null
             val body = connection.inputStream.bufferedReader().use { it.readText() }
             val json = JSONObject(body)
+            val endgame = json.optJSONArray("endgame")
+            val done = json.optJSONObject("done")
             val text = if (json.length() == 0) "Tracker is running" else buildString {
                 json.keys().forEach { key ->
+                    if (key == "endgame" && endgame != null) return@forEach
                     if (isNotEmpty()) append('\n')
                     val value = json.get(key)
                     append(key).append(": ")
                     append(if (value is String) value else value.toString())
+                }
+                if (endgame != null && endgame.length() > 0) {
+                    if (isNotEmpty()) append("\n\n")
+                    append(getString(R.string.endgame_modes))
+                    for (index in 0 until endgame.length()) {
+                        val mode = endgame.optString(index)
+                        val label = if (done?.optBoolean(mode) == true) R.string.mode_recorded else R.string.mode_waiting
+                        append('\n').append(getString(label, mode))
+                    }
                 }
             }
             RelayStatus(json.optLong("packets"), text)
