@@ -22,7 +22,7 @@ static TRACKER: &[u8] = include_bytes!("../tracker/map-tracker.exe.gz");
 fn tracker_len() -> u64 { u32::from_le_bytes(TRACKER[TRACKER.len() - 4..].try_into().unwrap()) as u64 }
 const RELAY: &str = "https://api-v2.encore.moe/api/map-relay";
 const SITE: &str = "https://encore.moe";
-const VERSION: &str = "1.0.6";
+const VERSION: &str = "1.0.7";
 const UPDATE_API: &str = "https://api-v2.encore.moe/api/tracker-update";
 const RELEASES: &str = "https://github.com/encore2moe/encore-tracker/releases/latest";
 const CURL: &str = if cfg!(windows) { "curl.exe" } else { "curl" };

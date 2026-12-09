@@ -3,8 +3,15 @@ set -eu
 
 directory=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 tool=$(dirname -- "$directory")
-work=$(mktemp -d)
+case ${1-} in
+    ''|--desktop) ;;
+    *) printf '%s\n' 'Usage: sh linux/build.sh [--desktop]' >&2; exit 2 ;;
+esac
+mkdir -p _temp
+work=$(mktemp -d "$PWD/_temp/encore-tracker-linux.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
+export TMPDIR="$work"
+desktop=${1-}
 
 version=1.10.6
 source_archive="$work/libpcap.tar.xz"
@@ -40,8 +47,18 @@ package="$work/package"
 mkdir "$package"
 install -m 0755 "$directory/encore-tracker" "$work/$binary" "$package/"
 install -m 0644 "$pcap/LICENSE" "$package/LICENSE.libpcap"
-archive=encore-tracker-linux-amd64.tar.gz
-tar -C "$package" -czf "$work/$archive" encore-tracker "$binary" LICENSE.libpcap
+set -- encore-tracker "$binary"
+if [ "$desktop" = --desktop ]; then
+    cargo build --locked --release -j "${CARGO_BUILD_JOBS:-1}" --manifest-path "$tool/windows/Cargo.toml" --target-dir "$work/desktop"
+    install -m 0755 "$work/desktop/release/encore-tracker" "$package/encore-tracker-desktop"
+    set -- "$@" encore-tracker-desktop
+fi
+archive=encore-tracker-linux-amd64.tar
+# Set modes in the archive even if the build filesystem ignores chmod.
+tar -C "$package" --mode=0755 -cf "$work/$archive" "$@"
+tar -C "$package" --mode=0644 -rf "$work/$archive" LICENSE.libpcap
+gzip -n "$work/$archive"
+archive="$archive.gz"
 install -m 0755 "$package/$binary" "$directory/$binary"
 install -m 0644 "$work/$archive" "$tool/$archive"
 printf '%s\n' "$tool/$archive"

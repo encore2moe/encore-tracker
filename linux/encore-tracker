@@ -3,9 +3,22 @@ set -eu
 
 directory=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 tracker="$directory/map-tracker-linux-amd64"
-version=1.0.6
+desktop="$directory/encore-tracker-desktop"
+version=1.0.7
 
+terminal=false
+if [ "${1-}" = --terminal ]; then
+    terminal=true
+    shift
+fi
 case ${1-} in
+    '')
+        if [ "$terminal" = false ] && [ -x "$desktop" ] && [ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]; then
+            case $(getconf GNU_LIBC_VERSION 2>/dev/null || true) in
+                'glibc 2.34'|'glibc 2.34.'*) ;;
+                *) exec "$desktop" ;;
+            esac
+        fi ;;
     -l|-h|-help|--help) exec "$tracker" "$@" ;;
 esac
 

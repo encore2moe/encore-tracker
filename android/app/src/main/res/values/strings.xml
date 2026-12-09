@@ -6,6 +6,15 @@
     </plurals>
     <string name="tower_latest_clear">\u0020· Last clear %1$d:%2$02d</string>
     <string name="tower_clear_hint">Keep capture running through a Tower clear to record its time.</string>
+    <string name="tower_toggle">%1$s %2$s</string>
+    <string name="tower_area">Tower %1$d</string>
+    <string name="tower_difficulty_area">Difficulty %1$d · Tower %2$d</string>
+    <string name="tower_other_floors">Other floors</string>
+    <string name="tower_floor">Floor %1$d</string>
+    <string name="tower_floor_id">Floor #%1$d</string>
+    <string name="tower_duration">%1$d:%2$02d</string>
+    <string name="expanded">Expanded</string>
+    <string name="collapsed">Collapsed</string>
     <string name="app_name">encore.moe Tracker</string>
     <string name="instructions">Start the tracker before logging in to the game. Leave it running while you play. For Hologram records, open Tactical Hologram before importing.</string>
     <string name="start">Start</string>
