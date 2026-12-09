@@ -1,5 +1,7 @@
 /windows/target/
 /windows/tracker/
+/linux/map-tracker-linux-amd64
+/encore-tracker-linux-amd64.tar.gz
 /encore-tracker.exe
 /encore-tracker.apk
 
