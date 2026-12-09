@@ -3,7 +3,7 @@ set -eu
 
 directory=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 tracker="$directory/map-tracker-linux-amd64"
-version=1.0.5
+version=1.0.6
 
 case ${1-} in
     -l|-h|-help|--help) exec "$tracker" "$@" ;;

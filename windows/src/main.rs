@@ -1,7 +1,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 use gpui::{
-    App, Application, Bounds, Context, FontWeight, Hsla, SharedString, TitlebarOptions, Window, WindowBounds,
+    App, Application, Bounds, Context, FontWeight, Hsla, ScrollHandle, SharedString, TitlebarOptions, Window, WindowBounds,
     WindowOptions, div, prelude::*, px, rgb, size,
 };
 use serde::Deserialize;
@@ -22,7 +22,7 @@ static TRACKER: &[u8] = include_bytes!("../tracker/map-tracker.exe.gz");
 fn tracker_len() -> u64 { u32::from_le_bytes(TRACKER[TRACKER.len() - 4..].try_into().unwrap()) as u64 }
 const RELAY: &str = "https://api-v2.encore.moe/api/map-relay";
 const SITE: &str = "https://encore.moe";
-const VERSION: &str = "1.0.5";
+const VERSION: &str = "1.0.6";
 const UPDATE_API: &str = "https://api-v2.encore.moe/api/tracker-update";
 const RELEASES: &str = "https://github.com/encore2moe/encore-tracker/releases/latest";
 const CURL: &str = if cfg!(windows) { "curl.exe" } else { "curl" };
@@ -64,6 +64,29 @@ struct Status {
 struct TowerClears {
     count: usize,
     latest_duration_ms: Option<u64>,
+    #[serde(default)]
+    areas: Vec<TowerClearArea>,
+}
+
+#[derive(Deserialize, Clone)]
+struct TowerClearArea {
+    difficulty: Option<u32>,
+    area: Option<u32>,
+    floors: Vec<TowerClearFloor>,
+}
+
+#[derive(Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct TowerClearFloor {
+    floor_id: u32,
+    floor: Option<u32>,
+    duration_ms: Option<u64>,
+    finished_at: u64,
+}
+
+fn clear_duration(ms: u64) -> String {
+    let seconds = ms / 1000;
+    format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 
 impl TowerClears {
@@ -71,10 +94,19 @@ impl TowerClears {
         let floors = if self.count == 1 { "floor" } else { "floors" };
         let mut label = format!("ToA clear times recorded for {} {floors}", self.count);
         if let Some(ms) = self.latest_duration_ms {
-            let seconds = ms / 1000;
-            label.push_str(&format!(" · Last clear {}:{:02}", seconds / 60, seconds % 60));
+            label.push_str(&format!(" · Last clear {}", clear_duration(ms)));
         }
         label
+    }
+}
+
+impl TowerClearFloor {
+    fn time(&self) -> String {
+        if let Some(ms) = self.duration_ms {
+            return clear_duration(ms);
+        }
+        let seconds = self.finished_at / 1000 % 86400;
+        format!("{:02}:{:02}:{:02} UTC", seconds / 3600, seconds / 60 % 60, seconds % 60)
     }
 }
 
@@ -145,6 +177,8 @@ struct Tracker {
     #[cfg(windows)]
     installing: Arc<AtomicBool>,
     status: Option<Status>,
+    tower_expanded: bool,
+    body_scroll: ScrollHandle,
     update_version: Option<String>,
     started_at: Option<Instant>,
     last_log: Arc<Mutex<String>>,
@@ -283,6 +317,41 @@ fn row(label: &str, value: impl IntoElement, last: bool) -> impl IntoElement {
     if last { r } else { r.border_b_1().border_color(color(BORDER)) }
 }
 
+fn tower_times(clears: Option<&TowerClears>) -> gpui::Div {
+    let section = div().mt_3().pt_3().border_t_1().border_color(color(BORDER));
+    let Some(clears) = clears.filter(|clears| !clears.areas.is_empty()) else {
+        let note = clears.map_or_else(
+            || "Keep capture running through a Tower clear to record its time.".to_string(),
+            TowerClears::label,
+        );
+        return section.text_xs().text_color(color(MUTED)).child(note);
+    };
+    let difficulty = clears.areas.iter().find_map(|area| area.difficulty);
+    let mixed = clears.areas.iter().filter_map(|area| area.difficulty).any(|value| Some(value) != difficulty);
+    let label = if clears.count == 1 { "floor" } else { "floors" };
+    section.flex().flex_col().gap_2().child(
+        div().flex().justify_between().items_center()
+            .child(div().font_weight(FontWeight::MEDIUM).child("ToA clear times"))
+            .child(div().text_xs().font_family(MONO).text_color(color(MUTED)).child(format!("{} {label}", clears.count))),
+    ).child(
+        div().flex().flex_wrap().gap_2().children(clears.areas.iter().map(|area| {
+            let title = match (area.area, area.difficulty) {
+                (Some(number), Some(level)) if mixed => format!("Difficulty {level} · Tower {number}"),
+                (Some(number), _) => format!("Tower {number}"),
+                _ => "Other floors".to_string(),
+            };
+            div().flex_1().min_w(px(148.)).flex().flex_col().rounded(px(4.)).bg(color(RAISED)).px_3().py_2()
+                .child(div().font_weight(FontWeight::MEDIUM).pb_1().child(title))
+                .children(area.floors.iter().map(|floor| {
+                    let label = floor.floor.map_or_else(|| format!("Floor #{}", floor.floor_id), |number| format!("Floor {number}"));
+                    div().flex().justify_between().gap_2().py_1()
+                        .child(div().text_color(color(MUTED)).child(label))
+                        .child(div().font_family(MONO).text_color(color(LINK)).child(floor.time()))
+                }))
+        })),
+    )
+}
+
 fn received(on: bool) -> impl IntoElement {
     div()
         .text_xs()
@@ -291,7 +360,23 @@ fn received(on: bool) -> impl IntoElement {
         .child(if on { "received" } else { "waiting" })
 }
 
-fn chips(title: &str, note: &str, items: &[String], done: &HashMap<String, bool>) -> impl IntoElement {
+fn chip(name: &str, on: bool) -> gpui::Div {
+    div()
+        .flex()
+        .gap_2()
+        .items_center()
+        .px_3()
+        .py_1()
+        .bg(color(RAISED))
+        .border_1()
+        .border_color(color(if on { PRIMARY } else { BORDER }))
+        .rounded(px(4.))
+        .text_color(color(if on { TEXT } else { MUTED }))
+        .child(name.to_string())
+        .child(div().text_xs().font_family(MONO).child(if on { "✓" } else { "–" }))
+}
+
+fn chips(title: &str, note: &str, items: impl IntoIterator<Item = impl IntoElement>) -> impl IntoElement {
     div()
         .flex()
         .flex_col()
@@ -305,22 +390,7 @@ fn chips(title: &str, note: &str, items: &[String], done: &HashMap<String, bool>
                 .child(div().font_weight(FontWeight::MEDIUM).child(title.to_string()))
                 .child(div().text_color(color(MUTED)).child(note.to_string())),
         )
-        .child(div().flex().flex_wrap().gap_2().children(items.iter().map(|n| {
-            let on = done.get(n).copied().unwrap_or(false);
-            div()
-                .flex()
-                .gap_2()
-                .items_center()
-                .px_3()
-                .py_1()
-                .bg(color(RAISED))
-                .border_1()
-                .border_color(color(if on { PRIMARY } else { BORDER }))
-                .rounded(px(4.))
-                .text_color(color(if on { TEXT } else { MUTED }))
-                .child(n.clone())
-                .child(div().text_xs().font_family(MONO).child(if on { "✓" } else { "–" }))
-        })))
+        .child(div().flex().flex_wrap().gap_2().children(items))
 }
 
 fn button(id: &'static str, label: &str, primary: bool) -> gpui::Stateful<gpui::Div> {
@@ -425,6 +495,26 @@ impl Render for Tracker {
             .children(note.map(|(text, tint)| div().pt_4().text_xs().text_color(color(tint)).child(text)));
 
         let bar_width = if total == 0 { 0. } else { got as f32 / total as f32 };
+        let extras = s.extras.iter().map(|name| chip(name, s.done.get(name).copied().unwrap_or(false)));
+        let endgame = s.endgame.iter().map(|name| {
+            let mode = chip(name, s.done.get(name).copied().unwrap_or(false));
+            if name == "Tower of Adversity" {
+                mode.id("tower-clear-times")
+                    .cursor_pointer()
+                    .hover(|style| style.border_color(color(LINK)))
+                    .child(div().text_xs().text_color(color(LINK)).child(if self.tower_expanded { "▴" } else { "▾" }))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.tower_expanded = !this.tower_expanded;
+                        if this.tower_expanded {
+                            this.body_scroll.scroll_to_bottom();
+                        }
+                        cx.notify();
+                    }))
+                    .into_any_element()
+            } else {
+                mode.into_any_element()
+            }
+        });
         let account = panel("Account data", Some(format!("{got} / {total}")))
             .flex_1()
             .min_w(px(0.))
@@ -439,14 +529,9 @@ impl Render for Tracker {
             .children(s.checklist.iter().enumerate().map(|(i, n)| {
                 row(n, received(s.done.get(n).copied().unwrap_or(false)), i + 1 == total)
             }))
-            .child(chips("Extras", "sent at login", &s.extras, &s.done))
-            .child(chips("Endgame modes", "open each one in game", &s.endgame, &s.done))
-            .child(div().pt_2().text_xs().text_color(color(if s.tower_clears.is_some() { LINK } else { MUTED })).child(
-                s.tower_clears.as_ref().map_or_else(
-                    || "Keep capture running through a Tower clear to record its time.".to_string(),
-                    TowerClears::label,
-                ),
-            ));
+            .child(chips("Extras", "sent at login", extras))
+            .child(chips("Endgame modes", "open each one in game", endgame))
+            .children(self.tower_expanded.then(|| tower_times(s.tower_clears.as_ref())));
 
         div()
             .size_full()
@@ -490,6 +575,7 @@ impl Render for Tracker {
                     .id("body")
                     .flex_1()
                     .overflow_y_scroll()
+                    .track_scroll(&self.body_scroll)
                     .p_8()
                     .child(div().flex().items_start().gap_6().child(session).child(account)),
             )
@@ -521,6 +607,8 @@ fn main() {
                         #[cfg(windows)]
                         installing: Arc::default(),
                         status: None,
+                        tower_expanded: false,
+                        body_scroll: ScrollHandle::new(),
                         update_version: None,
                         started_at: None,
                         last_log: Arc::default(),
