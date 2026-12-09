@@ -10,13 +10,14 @@ android {
     namespace = "moe.encore.tracker"
     compileSdk = 35
     buildToolsVersion = "35.0.0"
+    sourceSets["main"].assets.srcDir(rootProject.file("../assets"))
 
     defaultConfig {
         applicationId = "moe.encore.tracker"
         minSdk = 26
         targetSdk = 35
-        versionCode = 8
-        versionName = "1.0.7"
+        versionCode = 9
+        versionName = "1.0.8"
     }
 
     // Release signing comes from android/keystore.properties (git-ignored; the keystore lives outside the repo).

@@ -4,6 +4,9 @@ A tracker for encore.moe, built with [GPUI](https://gpui.rs/).
 
 The tracker checks for new releases. Use the release page shown in the notice to download an update manually.
 
+Use **Language** in the desktop tracker or **Choose language** on Android for web links and supported game labels.
+The tracker bundles the labels from the game's Release textmaps and loads them locally.
+
 Keep capture running from the start of a Tower of Adversity floor through the clear. On Windows, Android,
 and the Linux desktop tracker, open **Tower of Adversity** under **Endgame modes** to see each recorded floor time.
 
@@ -24,4 +27,5 @@ sudo setcap cap_net_raw,cap_net_admin=eip ./map-tracker-linux-amd64
 ```
 
 The launcher opens the desktop app in a graphical session. Use `./encore-tracker --terminal` for terminal capture.
+Run `./encore-tracker --languages` to list languages. For terminal links in Simplified Chinese, use `ENCORE_TRACKER_LANG=zh-Hans ./encore-tracker --terminal`.
 See [BUILD.md](BUILD.md) for requirements and build instructions.

@@ -47,6 +47,7 @@ package="$work/package"
 mkdir "$package"
 install -m 0755 "$directory/encore-tracker" "$work/$binary" "$package/"
 install -m 0644 "$pcap/LICENSE" "$package/LICENSE.libpcap"
+install -m 0644 "$tool/assets/game-languages.json" "$package/"
 set -- encore-tracker "$binary"
 if [ "$desktop" = --desktop ]; then
     cargo build --locked --release -j "${CARGO_BUILD_JOBS:-1}" --manifest-path "$tool/windows/Cargo.toml" --target-dir "$work/desktop"
@@ -56,7 +57,7 @@ fi
 archive=encore-tracker-linux-amd64.tar
 # Set modes in the archive even if the build filesystem ignores chmod.
 tar -C "$package" --mode=0755 -cf "$work/$archive" "$@"
-tar -C "$package" --mode=0644 -rf "$work/$archive" LICENSE.libpcap
+tar -C "$package" --mode=0644 -rf "$work/$archive" LICENSE.libpcap game-languages.json
 gzip -n "$work/$archive"
 archive="$archive.gz"
 install -m 0755 "$package/$binary" "$directory/$binary"

@@ -2,6 +2,7 @@ package moe.encore.tracker
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -17,6 +18,7 @@ import android.view.View
 import android.widget.Button
 import android.widget.TextView
 import android.widget.Toast
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
@@ -45,6 +47,14 @@ class MainActivity : Activity() {
     private var pollInFlight = false
     private var statusSession: String? = null
     private var lastStatus: RelayStatus? = null
+    private val languages by lazy {
+        val data = JSONArray(assets.open("game-languages.json").bufferedReader().use { it.readText() })
+        List(data.length()) { index ->
+            val row = data.getJSONObject(index)
+            GameLanguage(row.getString("code"), row.getString("name"), row.getJSONObject("labels"))
+        }
+    }
+    private var languageIndex = -1
     private val version by lazy { packageManager.getPackageInfo(packageName, 0).versionName.orEmpty() }
 
     private data class RelayStatus(
@@ -53,7 +63,12 @@ class MainActivity : Activity() {
         val otherEndgame: String,
         val towerLabel: String?,
         val towerDetails: String,
+        val body: String,
     )
+
+    private data class GameLanguage(val code: String, val name: String, val labels: JSONObject) {
+        fun label(name: String) = labels.optString(name, name)
+    }
 
     private val refresh = object : Runnable {
         override fun run() {
@@ -78,6 +93,7 @@ class MainActivity : Activity() {
         trafficHint = findViewById(R.id.traffic_hint)
         logToggle = findViewById(R.id.log_toggle)
         logText = findViewById(R.id.log_text)
+        setupLanguagePicker()
 
         toggleButton.setOnClickListener {
             if (TrackerState.running) stopTracker() else requestStart()
@@ -106,9 +122,35 @@ class MainActivity : Activity() {
         super.onSaveInstanceState(outState)
     }
 
+    private fun setupLanguagePicker() {
+        val preferences = getPreferences(MODE_PRIVATE)
+        val savedLanguage = preferences.getString("language", null)
+        languageIndex = languages.indexOfFirst { it.code == savedLanguage }
+        val button = findViewById<Button>(R.id.language_button)
+        fun updateButton() {
+            val language = languages.getOrNull(languageIndex)
+            button.text = language?.let { getString(R.string.selected_language, it.name) }
+                ?: getString(R.string.choose_language)
+        }
+        updateButton()
+        button.setOnClickListener {
+            val choices = listOf(getString(R.string.website_language)) + languages.map { it.name }
+            AlertDialog.Builder(this).setTitle(R.string.choose_language)
+                .setSingleChoiceItems(choices.toTypedArray(), languageIndex + 1) { dialog, selected ->
+                    languageIndex = selected - 1
+                    preferences.edit().putString("language", languages.getOrNull(languageIndex)?.code).apply()
+                    updateButton()
+                    lastStatus = lastStatus?.let { parseStatus(it.body) }
+                    if (TrackerState.running) renderStatus()
+                    dialog.dismiss()
+                }.show()
+        }
+    }
+
     private fun openSite(path: (String) -> String) {
         val session = TrackerState.session ?: return
-        openUrl("https://encore.moe/${path(session)}")
+        val languageQuery = languages.getOrNull(languageIndex)?.let { "&lang=${it.code}" }.orEmpty()
+        openUrl("https://encore.moe/${path(session)}$languageQuery")
     }
 
     private fun openUrl(url: String) {
@@ -202,10 +244,11 @@ class MainActivity : Activity() {
         if (running && session != null && !pollInFlight) {
             pollInFlight = true
             pollExecutor.execute {
-                val status = fetchStatus(session)
+                val body = fetchText("$RELAY_URL/$session/status?version=$version")
                 handler.post {
                     pollInFlight = false
                     if (!isDestroyed && TrackerState.running && TrackerState.session == session) {
+                        val status = body?.let { parseStatus(it) }
                         if (status != null) lastStatus = status
                         renderStatus()
                     }
@@ -270,35 +313,33 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun fetchStatus(session: String): RelayStatus? {
-        val body = fetchText("$RELAY_URL/$session/status?version=$version") ?: return null
-        return parseStatus(body)
-    }
-
     private fun parseStatus(body: String): RelayStatus? {
         return try {
             val json = JSONObject(body)
             val endgame = json.optJSONArray("endgame")
             val done = json.optJSONObject("done")
+            val language = languages.getOrElse(languageIndex) { languages.first() }
             val text = if (json.length() == 0) "Tracker is running" else buildString {
                 json.keys().forEach { key ->
                     if ((key == "endgame" && endgame != null) || key == "towerClears") return@forEach
                     if (isNotEmpty()) append('\n')
                     val value = json.get(key)
                     append(key).append(": ")
-                    append(if (value is String) value else value.toString())
+                    if (value is JSONArray && (key == "checklist" || key == "extras")) {
+                        append((0 until value.length()).joinToString(", ") { language.label(value.optString(it)) })
+                    } else append(value)
                 }
             }
             var towerLabel: String? = null
             val other = (0 until (endgame?.length() ?: 0)).mapNotNull { index ->
                 val mode = endgame?.optString(index).orEmpty()
-                val label = getString(if (done?.optBoolean(mode) == true) R.string.mode_recorded else R.string.mode_waiting, mode)
+                val label = getString(if (done?.optBoolean(mode) == true) R.string.mode_recorded else R.string.mode_waiting, language.label(mode))
                 if (mode == TOWER_MODE) {
                     towerLabel = label
                     null
                 } else label
             }.joinToString("\n")
-            RelayStatus(json.optLong("packets"), text, other, towerLabel, formatTowerDetails(json.optJSONObject("towerClears")))
+            RelayStatus(json.optLong("packets"), text, other, towerLabel, formatTowerDetails(json.optJSONObject("towerClears")), body)
         } catch (_: Exception) {
             null
         }

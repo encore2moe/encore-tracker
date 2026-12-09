@@ -22,7 +22,7 @@ static TRACKER: &[u8] = include_bytes!("../tracker/map-tracker.exe.gz");
 fn tracker_len() -> u64 { u32::from_le_bytes(TRACKER[TRACKER.len() - 4..].try_into().unwrap()) as u64 }
 const RELAY: &str = "https://api-v2.encore.moe/api/map-relay";
 const SITE: &str = "https://encore.moe";
-const VERSION: &str = "1.0.7";
+const VERSION: &str = "1.0.8";
 const UPDATE_API: &str = "https://api-v2.encore.moe/api/tracker-update";
 const RELEASES: &str = "https://github.com/encore2moe/encore-tracker/releases/latest";
 const CURL: &str = if cfg!(windows) { "curl.exe" } else { "curl" };
@@ -44,6 +44,19 @@ const RAISED: u32 = 0x1a1a1f;
 const CONTROL_BORDER: u32 = 0x62626d;
 const BODY: &str = if cfg!(windows) { "Segoe UI" } else { "DejaVu Sans" };
 const MONO: &str = if cfg!(windows) { "Cascadia Mono" } else { "DejaVu Sans Mono" };
+
+#[derive(Deserialize)]
+struct GameLanguage {
+    code: String,
+    name: String,
+    labels: HashMap<String, String>,
+}
+
+impl GameLanguage {
+    fn label<'a>(&'a self, name: &'a str) -> &'a str {
+        self.labels.get(name).map_or(name, String::as_str)
+    }
+}
 
 #[derive(Deserialize, Default, Clone)]
 struct Status {
@@ -183,6 +196,9 @@ struct Tracker {
     started_at: Option<Instant>,
     last_log: Arc<Mutex<String>>,
     session: String,
+    languages: Vec<GameLanguage>,
+    language_index: Option<usize>,
+    show_languages: bool,
 }
 
 impl Tracker {
@@ -393,7 +409,7 @@ fn chips(title: &str, note: &str, items: impl IntoIterator<Item = impl IntoEleme
         .child(div().flex().flex_wrap().gap_2().children(items))
 }
 
-fn button(id: &'static str, label: &str, primary: bool) -> gpui::Stateful<gpui::Div> {
+fn button(id: impl Into<gpui::ElementId>, label: &str, primary: bool) -> gpui::Stateful<gpui::Div> {
     let b = div()
         .id(id)
         .h(px(36.))
@@ -445,8 +461,12 @@ impl Render for Tracker {
         } else {
             ("Log in to the game".into(), TEXT)
         };
-        let player_url = format!("{SITE}/player/import/{}?trackerVersion={VERSION}", self.session);
-        let map_url = format!("{SITE}/map?tracker={}", self.session);
+        let selected_language = self.language_index.map(|index| &self.languages[index]);
+        let language = selected_language.unwrap_or(&self.languages[0]);
+        let language_button = selected_language.map(|l| format!("Language · {}", l.name)).unwrap_or_else(|| "Language".into());
+        let language_query = selected_language.map(|l| format!("&lang={}", l.code)).unwrap_or_default();
+        let player_url = format!("{SITE}/player/import/{}?trackerVersion={VERSION}{language_query}", self.session);
+        let map_url = format!("{SITE}/map?tracker={}{language_query}", self.session);
         let dash = || "—".to_string();
         let value = |v: String| div().text_color(color(TEXT)).child(v);
         let note = if installing {
@@ -495,9 +515,9 @@ impl Render for Tracker {
             .children(note.map(|(text, tint)| div().pt_4().text_xs().text_color(color(tint)).child(text)));
 
         let bar_width = if total == 0 { 0. } else { got as f32 / total as f32 };
-        let extras = s.extras.iter().map(|name| chip(name, s.done.get(name).copied().unwrap_or(false)));
+        let extras = s.extras.iter().map(|name| chip(language.label(name), s.done.get(name).copied().unwrap_or(false)));
         let endgame = s.endgame.iter().map(|name| {
-            let mode = chip(name, s.done.get(name).copied().unwrap_or(false));
+            let mode = chip(language.label(name), s.done.get(name).copied().unwrap_or(false));
             if name == "Tower of Adversity" {
                 mode.id("tower-clear-times")
                     .cursor_pointer()
@@ -527,7 +547,7 @@ impl Render for Tracker {
                     .child(div().h_full().rounded(px(2.)).bg(color(PRIMARY)).w(gpui::relative(bar_width))),
             )
             .children(s.checklist.iter().enumerate().map(|(i, n)| {
-                row(n, received(s.done.get(n).copied().unwrap_or(false)), i + 1 == total)
+                row(language.label(n), received(s.done.get(n).copied().unwrap_or(false)), i + 1 == total)
             }))
             .child(chips("Extras", "sent at login", extras))
             .child(chips("Endgame modes", "open each one in game", endgame))
@@ -554,12 +574,17 @@ impl Render for Tracker {
                     .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("encore.moe"))
                     .child(div().text_color(color(MUTED)).child("Tracker"))
                     .child(div().flex_1())
+                    .child(button("game-language", &language_button, false)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.show_languages = !this.show_languages;
+                            cx.notify();
+                        })))
                     .children(self.update_version.as_ref().map(|version| {
                         button("tracker-update", &format!("Update available · v{version}"), false)
                             .on_click(|_, _, cx| cx.open_url(RELEASES))
                     }))
                     .child({
-                        let url = SITE.to_string();
+                        let url = selected_language.map(|l| format!("{SITE}/?lang={}", l.code)).unwrap_or_else(|| SITE.to_string());
                         div()
                             .id("site")
                             .text_xs()
@@ -570,6 +595,19 @@ impl Render for Tracker {
                             .on_click(move |_, _, cx| cx.open_url(&url))
                     }),
             )
+            .children(self.show_languages.then(|| {
+                let choices = std::iter::once((None, "Website default")).chain(
+                    self.languages.iter().enumerate().map(|(index, option)| (Some(index), option.name.as_str())),
+                );
+                div().flex().flex_wrap().gap_2().px_6().py_2().children(choices.enumerate().map(|(key, (index, name))| {
+                    button(("language-option", key), name, index == self.language_index)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.language_index = index;
+                            this.show_languages = false;
+                            cx.notify();
+                        }))
+                }))
+            }))
             .child(
                 div()
                     .id("body")
@@ -613,6 +651,9 @@ fn main() {
                         started_at: None,
                         last_log: Arc::default(),
                         session: session.clone(),
+                        languages: serde_json::from_str(include_str!("../../assets/game-languages.json")).expect("bundled game languages"),
+                        language_index: None,
+                        show_languages: false,
                     };
                     t.start();
                     cx.spawn(async move |this, cx| loop {
