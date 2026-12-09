@@ -1,5 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <plurals name="tower_clears">
+        <item quantity="one">ToA clear times recorded for %d floor</item>
+        <item quantity="other">ToA clear times recorded for %d floors</item>
+    </plurals>
+    <string name="tower_latest_clear">\u0020· Last clear %1$d:%2$02d</string>
+    <string name="tower_clear_hint">Keep capture running through a Tower clear to record its time.</string>
     <string name="app_name">encore.moe Tracker</string>
     <string name="instructions">Start the tracker before logging in to the game. Leave it running while you play. For Hologram records, open Tactical Hologram before importing.</string>
     <string name="start">Start</string>

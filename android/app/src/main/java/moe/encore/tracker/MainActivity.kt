@@ -225,7 +225,7 @@ class MainActivity : Activity() {
             val done = json.optJSONObject("done")
             val text = if (json.length() == 0) "Tracker is running" else buildString {
                 json.keys().forEach { key ->
-                    if (key == "endgame" && endgame != null) return@forEach
+                    if ((key == "endgame" && endgame != null) || key == "towerClears") return@forEach
                     if (isNotEmpty()) append('\n')
                     val value = json.get(key)
                     append(key).append(": ")
@@ -238,6 +238,17 @@ class MainActivity : Activity() {
                         val mode = endgame.optString(index)
                         val label = if (done?.optBoolean(mode) == true) R.string.mode_recorded else R.string.mode_waiting
                         append('\n').append(getString(label, mode))
+                    }
+                    val tower = json.optJSONObject("towerClears")
+                    if (tower != null) {
+                        val count = tower.optInt("count")
+                        append('\n').append(resources.getQuantityString(R.plurals.tower_clears, count, count))
+                        if (tower.has("latestDurationMs")) {
+                            val seconds = tower.optLong("latestDurationMs") / 1000
+                            append(getString(R.string.tower_latest_clear, seconds / 60, seconds % 60))
+                        }
+                    } else {
+                        append('\n').append(getString(R.string.tower_clear_hint))
                     }
                 }
             }

@@ -3,7 +3,7 @@ set -eu
 
 directory=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 tracker="$directory/map-tracker-linux-amd64"
-version=1.0.4
+version=1.0.5
 
 case ${1-} in
     -l|-h|-help|--help) exec "$tracker" "$@" ;;
@@ -25,4 +25,5 @@ fi
 
 printf 'Private import link %s\n' "https://encore.moe/player/import/$session?trackerVersion=$version"
 printf 'Private Live Map link %s\n' "https://encore.moe/map?tracker=$session"
+printf '%s\n' 'Keep capture running through a Tower clear, then open the import link to see your time.'
 exec "$tracker" -ui=false -relay https://api-v2.encore.moe/api/map-relay -relay-session "$session" "$@"

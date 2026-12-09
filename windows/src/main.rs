@@ -22,7 +22,7 @@ static TRACKER: &[u8] = include_bytes!("../tracker/map-tracker.exe.gz");
 fn tracker_len() -> u64 { u32::from_le_bytes(TRACKER[TRACKER.len() - 4..].try_into().unwrap()) as u64 }
 const RELAY: &str = "https://api-v2.encore.moe/api/map-relay";
 const SITE: &str = "https://encore.moe";
-const VERSION: &str = "1.0.4";
+const VERSION: &str = "1.0.5";
 const UPDATE_API: &str = "https://api-v2.encore.moe/api/tracker-update";
 const RELEASES: &str = "https://github.com/encore2moe/encore-tracker/releases/latest";
 const CURL: &str = if cfg!(windows) { "curl.exe" } else { "curl" };
@@ -55,6 +55,27 @@ struct Status {
     endgame: Vec<String>,
     uid: i64,
     name: String,
+    #[serde(rename = "towerClears")]
+    tower_clears: Option<TowerClears>,
+}
+
+#[derive(Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct TowerClears {
+    count: usize,
+    latest_duration_ms: Option<u64>,
+}
+
+impl TowerClears {
+    fn label(&self) -> String {
+        let floors = if self.count == 1 { "floor" } else { "floors" };
+        let mut label = format!("ToA clear times recorded for {} {floors}", self.count);
+        if let Some(ms) = self.latest_duration_ms {
+            let seconds = ms / 1000;
+            label.push_str(&format!(" · Last clear {}:{:02}", seconds / 60, seconds % 60));
+        }
+        label
+    }
 }
 
 fn session_id() -> String {
@@ -419,7 +440,13 @@ impl Render for Tracker {
                 row(n, received(s.done.get(n).copied().unwrap_or(false)), i + 1 == total)
             }))
             .child(chips("Extras", "sent at login", &s.extras, &s.done))
-            .child(chips("Endgame modes", "open each one in game", &s.endgame, &s.done));
+            .child(chips("Endgame modes", "open each one in game", &s.endgame, &s.done))
+            .child(div().pt_2().text_xs().text_color(color(if s.tower_clears.is_some() { LINK } else { MUTED })).child(
+                s.tower_clears.as_ref().map_or_else(
+                    || "Keep capture running through a Tower clear to record its time.".to_string(),
+                    TowerClears::label,
+                ),
+            ));
 
         div()
             .size_full()
