@@ -4,7 +4,7 @@ set -eu
 directory=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 tracker="$directory/map-tracker-linux-amd64"
 desktop="$directory/encore-tracker-desktop"
-version=1.0.9
+version=1.0.10
 catalog="$directory/game-languages.json"
 [ -f "$catalog" ] || catalog="$directory/../assets/game-languages.json"
 

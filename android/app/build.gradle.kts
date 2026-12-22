@@ -16,8 +16,8 @@ android {
         applicationId = "moe.encore.tracker"
         minSdk = 26
         targetSdk = 35
-        versionCode = 10
-        versionName = "1.0.9"
+        versionCode = 11
+        versionName = "1.0.10"
     }
 
     // Release signing comes from android/keystore.properties (git-ignored; the keystore lives outside the repo).
