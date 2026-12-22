@@ -580,7 +580,7 @@ impl Render for Tracker {
                     .border_b_1()
                     .border_color(color(BORDER))
                     .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("encore.moe"))
-                    .child(div().text_color(color(MUTED)).child("Tracker"))
+                    .child(div().text_color(color(MUTED)).child(format!("Tracker v{VERSION}")))
                     .child(div().flex_1())
                     .child(button("game-language", &language_button, false)
                         .on_click(cx.listener(|this, _, _, cx| {
