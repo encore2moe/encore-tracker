@@ -480,7 +480,7 @@ impl Render for Tracker {
         } else if !running && !log.is_empty() {
             Some((log, ERROR))
         } else if complete {
-            Some(("Click Open import to finish on encore.moe.".into(), LINK))
+            Some(("Click Open import to finish on encore.moe. If no browser opens, click Copy link and paste it into your browser.".into(), LINK))
         } else if no_traffic {
             Some(("No game traffic seen yet. Log in to the game, or log out and back in. If this continues, close VPN apps (Cloudflare WARP etc.) and try again.".into(), ERROR))
         } else {
@@ -514,6 +514,12 @@ impl Render for Tracker {
                     .children((running && (complete || s.uid != 0)).then(|| {
                         let url = player_url.clone();
                         button("import", "Open import", true).on_click(move |_, _, cx| cx.open_url(&url))
+                    }))
+                    // open_url gives no error back, so offer the link itself for when no browser opens.
+                    .children((running && (complete || s.uid != 0)).then(|| {
+                        let url = player_url.clone();
+                        button("copy-import", "Copy link", false)
+                            .on_click(move |_, _, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(url.clone())))
                     })),
             )
             .children(note.map(|(text, tint)| div().pt_4().text_xs().text_color(color(tint)).child(text)));
