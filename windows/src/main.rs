@@ -195,7 +195,6 @@ struct Tracker {
     update_version: Option<String>,
     started_at: Option<Instant>,
     last_log: Arc<Mutex<String>>,
-    link_note: Arc<Mutex<String>>,
     session: String,
     languages: Vec<GameLanguage>,
     language_index: Option<usize>,
@@ -441,7 +440,6 @@ impl Render for Tracker {
         let total = s.checklist.len();
         let complete = running && total > 0 && got == total;
         let log = self.last_log.lock().unwrap().clone();
-        let link_note = self.link_note.lock().unwrap().clone();
         #[cfg(windows)]
         let installing = self.installing.load(Ordering::SeqCst);
         #[cfg(not(windows))]
@@ -481,8 +479,6 @@ impl Render for Tracker {
             Some((s.error.clone(), ERROR))
         } else if !running && !log.is_empty() {
             Some((log, ERROR))
-        } else if running && !link_note.is_empty() {
-            Some((link_note, LINK))
         } else if complete {
             Some(("Click Open import to finish on encore.moe. The link is also copied: if no browser opens, paste it into your browser.".into(), LINK))
         } else if no_traffic {
@@ -511,13 +507,14 @@ impl Render for Tracker {
                                 cx.notify();
                             })),
                     )
+                    // open_url gives no error back, so also copy the link for when no browser opens.
                     .children(running.then(|| {
                         let url = map_url.clone();
-                        button("live-map", "Live map", false).on_click(cx.listener(move |this, _, _, cx| this.open_link(&url, cx)))
+                        button("live-map", "Live map", false).on_click(move |_, _, cx| open_and_copy(cx, &url))
                     }))
                     .children((running && (complete || s.uid != 0)).then(|| {
                         let url = player_url.clone();
-                        button("import", "Open import", true).on_click(cx.listener(move |this, _, _, cx| this.open_link(&url, cx)))
+                        button("import", "Open import", true).on_click(move |_, _, cx| open_and_copy(cx, &url))
                     })),
             )
             .children(note.map(|(text, tint)| div().pt_4().text_xs().text_color(color(tint)).child(text)));
@@ -589,7 +586,7 @@ impl Render for Tracker {
                         })))
                     .children(self.update_version.as_ref().map(|version| {
                         button("tracker-update", &format!("Update available · v{version}"), false)
-                            .on_click(|_, _, _| open_detached(RELEASES.to_string()))
+                            .on_click(|_, _, cx| cx.open_url(RELEASES))
                     }))
                     .child({
                         let url = selected_language.map(|l| format!("{SITE}/?lang={}", l.code)).unwrap_or_else(|| SITE.to_string());
@@ -600,7 +597,7 @@ impl Render for Tracker {
                             .cursor_pointer()
                             .hover(|s| s.underline())
                             .child("encore.moe ↗")
-                            .on_click(move |_, _, _| open_detached(url.clone()))
+                            .on_click(move |_, _, cx| cx.open_url(&url))
                     }),
             )
             .children(self.show_languages.then(|| {
@@ -658,7 +655,6 @@ fn main() {
                         update_version: None,
                         started_at: None,
                         last_log: Arc::default(),
-            link_note: Arc::default(),
                         session: session.clone(),
                         languages: serde_json::from_str(include_str!("../../assets/game-languages.json")).expect("bundled game languages"),
                         language_index: None,
@@ -702,65 +698,7 @@ fn main() {
     });
 }
 
-impl Tracker {
-    /// Copy the link, then open it. The result shows under the buttons, since a failed open is otherwise silent.
-    fn open_link(&mut self, url: &str, cx: &mut Context<Self>) {
-        cx.write_to_clipboard(gpui::ClipboardItem::new_string(url.to_string()));
-        *self.link_note.lock().unwrap() = "Opening your browser… The link is also copied.".into();
-        let (url, note) = (url.to_string(), self.link_note.clone());
-        std::thread::spawn(move || {
-            *note.lock().unwrap() = match open_in_browser(&url) {
-                Ok(()) => "Opened in your browser. The link is also copied, if you need to paste it.".into(),
-                Err(e) => format!("Could not open your browser ({e}). The link is copied: paste it into your browser."),
-            };
-        });
-        cx.notify();
-    }
-}
-
-fn open_detached(url: String) {
-    std::thread::spawn(move || {
-        let _ = open_in_browser(&url);
-    });
-}
-
-/// GPUI's open_url calls ShellExecuteW on a thread without COM and drops the error; on some PCs that opens nothing.
-#[cfg(windows)]
-fn open_in_browser(url: &str) -> Result<(), String> {
-    use std::ffi::c_void;
-    #[link(name = "ole32")]
-    unsafe extern "system" {
-        fn CoInitializeEx(reserved: *mut c_void, flags: u32) -> i32;
-        fn CoUninitialize();
-    }
-    #[link(name = "shell32")]
-    unsafe extern "system" {
-        fn ShellExecuteW(hwnd: *mut c_void, op: *const u16, file: *const u16, params: *const u16, dir: *const u16, show: i32) -> isize;
-    }
-    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
-    let (op, file) = (wide("open"), wide(url));
-    // COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE, as the ShellExecute docs ask.
-    let hr = unsafe { CoInitializeEx(std::ptr::null_mut(), 0x2 | 0x4) };
-    let ret = unsafe { ShellExecuteW(std::ptr::null_mut(), op.as_ptr(), file.as_ptr(), std::ptr::null(), std::ptr::null(), 1) };
-    let shell_error = std::io::Error::last_os_error();
-    if hr >= 0 {
-        unsafe { CoUninitialize() };
-    }
-    if ret > 32 {
-        return Ok(());
-    }
-    match hidden(Command::new("rundll32.exe").args(["url.dll,FileProtocolHandler", url])).status() {
-        Ok(status) if status.success() => Ok(()),
-        Ok(status) => Err(format!("ShellExecute {ret}: {shell_error}; rundll32 exit {status}")),
-        Err(e) => Err(format!("ShellExecute {ret}: {shell_error}; rundll32: {e}")),
-    }
-}
-
-#[cfg(not(windows))]
-fn open_in_browser(url: &str) -> Result<(), String> {
-    match Command::new("xdg-open").arg(url).status() {
-        Ok(status) if status.success() => Ok(()),
-        Ok(status) => Err(format!("xdg-open exit {status}")),
-        Err(e) => Err(e.to_string()),
-    }
+fn open_and_copy(cx: &mut App, url: &str) {
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string(url.to_string()));
+    cx.open_url(url);
 }
