@@ -204,9 +204,13 @@ struct Tracker {
 impl Tracker {
     #[cfg(windows)]
     fn prepare_tracker(&mut self) -> Option<PathBuf> {
-        let dir = std::env::temp_dir().join("encore-tracker");
+        // LOCALAPPDATA, not %TEMP%: temp cleaners can leave the old folder pending delete, and then nothing can be created in it.
+        let dir = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("encore-tracker");
         let exe = dir.join("map-tracker.exe");
-        let _ = std::fs::create_dir_all(&dir);
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            *self.last_log.lock().unwrap() = format!("cannot create {}: {e}", dir.display());
+            return None;
+        }
         self.want = !npcap_ok();
         if self.want {
             if !self.installing.swap(true, Ordering::SeqCst) {
@@ -222,7 +226,7 @@ impl Tracker {
         if std::fs::metadata(&exe).map(|m| m.len()).ok() != Some(tracker_len()) {
             let unpack = std::fs::File::create(&exe).and_then(|mut f| std::io::copy(&mut flate2::read::GzDecoder::new(TRACKER), &mut f));
             if let Err(e) = unpack {
-                *self.last_log.lock().unwrap() = format!("cannot unpack tracker: {e}");
+                *self.last_log.lock().unwrap() = format!("cannot unpack tracker to {}: {e}", exe.display());
                 return None;
             }
         }
