@@ -1464,8 +1464,10 @@ dependencies = [
  "flate2",
  "getrandom 0.4.3",
  "gpui",
+ "raw-window-handle",
  "serde",
  "serde_json",
+ "windows 0.61.3",
 ]
 
 [[package]]

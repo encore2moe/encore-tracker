@@ -10,6 +10,12 @@ The tracker bundles the labels from the game's Release textmaps and loads them l
 Keep capture running from the start of a Tower of Adversity floor through the clear. On Windows, Android,
 and the Linux desktop tracker, open **Tower of Adversity** under **Endgame modes** to see each recorded floor time.
 
+### Compass (Windows)
+
+Turn on **Compass** in the **Tweak** box for a strip at the top of the game that points to nearby markers you have not found,
+such as Supply Chests and Treasure Spots. Pick the marker types below the switch. The strip is a separate click-through window
+that reads the relay's live position. It does not touch the game process. It turns with your character, not the camera.
+
 ### Windows
 
 Capture requires [Npcap](https://npcap.com/). If it's missing, the app downloads the current installer from

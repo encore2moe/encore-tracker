@@ -1,5 +1,8 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+#[cfg(windows)]
+mod tweak;
+
 use gpui::{
     App, Application, Bounds, Context, FontWeight, Hsla, ScrollHandle, SharedString, TitlebarOptions, Window, WindowBounds,
     WindowOptions, div, prelude::*, px, rgb, size,
@@ -184,6 +187,8 @@ fn install_npcap(dir: &Path) -> Result<(), String> {
 }
 
 struct Tracker {
+    #[cfg(windows)]
+    tweak: tweak::Tweak,
     child: Option<Child>,
     #[cfg(windows)]
     want: bool, // start once Npcap finishes installing
@@ -279,6 +284,7 @@ impl Tracker {
     fn stop(&mut self) {
         #[cfg(windows)]
         {
+            self.tweak.stop();
             self.want = false;
         }
         self.last_log.lock().unwrap().clear();
@@ -442,8 +448,10 @@ impl Render for Tracker {
         let log = self.last_log.lock().unwrap().clone();
         #[cfg(windows)]
         let installing = self.installing.load(Ordering::SeqCst);
+        #[cfg(windows)]
+        let demo = self.tweak.demo;
         #[cfg(not(windows))]
-        let installing = false;
+        let (installing, demo) = (false, false);
         let no_traffic = running
             && self.started_at.is_some_and(|at| at.elapsed() >= Duration::from_secs(60))
             && self.status.as_ref().map_or(true, |status| status.packets == 0);
@@ -452,6 +460,8 @@ impl Render for Tracker {
             (format!("Capture failed: {}", s.error), ERROR)
         } else if installing {
             ("Installing Npcap…".into(), SECONDARY)
+        } else if demo {
+            ("Compass demo".into(), LINK)
         } else if !running {
             ("Stopped".into(), MUTED)
         } else if self.status.is_none() {
@@ -500,13 +510,13 @@ impl Render for Tracker {
                     .gap_2()
                     .flex_wrap()
                     .pt_4()
-                    .child(
+                    .children((!demo).then(|| {
                         button("toggle", if running { "Stop capture" } else { "Start capture" }, !running && !complete)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if this.running() { this.stop() } else { this.start() }
                                 cx.notify();
-                            })),
-                    )
+                            }))
+                    }))
                     // open_url gives no error back, so also copy the link for when no browser opens.
                     .children(running.then(|| {
                         let url = map_url.clone();
@@ -518,6 +528,11 @@ impl Render for Tracker {
                     })),
             )
             .children(note.map(|(text, tint)| div().pt_4().text_xs().text_color(color(tint)).child(text)));
+
+        #[cfg(windows)]
+        let session = div().w(px(320.)).flex_none().flex().flex_col().gap_6()
+            .child(session)
+            .child(self.tweak.panel(running, &self.session, selected_language.map_or("en", |l| &l.code), cx));
 
         let bar_width = if total == 0 { 0. } else { got as f32 / total as f32 };
         let extras = s.extras.iter().map(|name| chip(language.label(name), s.done.get(name).copied().unwrap_or(false)));
@@ -626,13 +641,9 @@ impl Render for Tracker {
 }
 
 fn main() {
+    #[cfg(windows)]
+    tweak::enable_dpi_scaling();
     Application::new().run(|cx: &mut App| {
-        cx.on_window_closed(|cx| {
-            if cx.windows().is_empty() {
-                cx.quit();
-            }
-        })
-        .detach();
         let bounds = Bounds::centered(None, size(px(980.), px(700.)), cx);
         cx.open_window(
             WindowOptions {
@@ -644,6 +655,8 @@ fn main() {
                 cx.new(|cx| {
                     let session = session_id();
                     let mut t = Tracker {
+                        #[cfg(windows)]
+                        tweak: tweak::Tweak::new(),
                         child: None,
                         #[cfg(windows)]
                         want: false,
@@ -660,6 +673,12 @@ fn main() {
                         language_index: None,
                         show_languages: false,
                     };
+                    cx.on_release(|t: &mut Tracker, cx| {
+                        t.stop();
+                        cx.quit();
+                    }).detach();
+                    #[cfg(windows)]
+                    if t.tweak.demo { return t; }
                     t.start();
                     cx.spawn(async move |this, cx| loop {
                         let version = cx.background_executor().spawn(async { fetch_update() }).await;
