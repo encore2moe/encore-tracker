@@ -118,6 +118,7 @@ pub fn run(requests: Arc<Requests>, updates: Receiver<Update>, demo: bool, cx: &
                     targets: vec![],
                     from: 0.,
                     yaw: 0.,
+                    drawn: 0.,
                     start: Instant::now(),
                 })
             },
@@ -191,10 +192,7 @@ pub fn run(requests: Arc<Requests>, updates: Receiver<Update>, demo: bool, cx: &
                     }
                     check = Instant::now() + Duration::from_millis(250);
                 }
-                if area.is_some()
-                    && let Some((yaw, targets)) = frame.take()
-                    && view.update(cx, |strip, _, cx| strip.set(yaw, targets, was_visible, cx)).is_err()
-                {
+                if area.is_some() && view.update(cx, |strip, _, cx| strip.tick(frame.take(), was_visible, cx)).is_err() {
                     break;
                 }
                 let interval = if area.is_some() { 32 } else { 250 };
@@ -212,6 +210,7 @@ struct Strip {
     targets: Vec<Target>,
     from: f32,
     yaw: f32,
+    drawn: f32,
     start: Instant,
 }
 
@@ -221,16 +220,21 @@ impl Strip {
         if t >= 1. { self.yaw } else { self.from + wrap(self.yaw - self.from) * t }
     }
 
-    fn set(&mut self, yaw: f32, targets: Vec<Target>, animate: bool, cx: &mut Context<Self>) {
-        if self.yaw != yaw {
-            self.from = if animate { self.heading() } else { yaw };
-            self.start = Instant::now();
-            self.yaw = yaw;
-        } else if self.targets == targets {
-            return;
+    fn tick(&mut self, frame: Option<(f32, Vec<Target>)>, animate: bool, cx: &mut Context<Self>) {
+        let mut changed = false;
+        if let Some((yaw, targets)) = frame {
+            changed = self.yaw != yaw || self.targets != targets;
+            if self.yaw != yaw {
+                self.from = if animate { self.heading() } else { yaw };
+                self.start = Instant::now();
+                self.yaw = yaw;
+            }
+            self.targets = targets;
         }
-        self.targets = targets;
-        cx.notify();
+        // The last tick of a turn still needs to draw the exact target.
+        if changed || self.drawn != self.heading() {
+            cx.notify();
+        }
     }
 
     fn icon(&mut self, name: String, cx: &mut Context<Self>) -> Option<Arc<Image>> {
@@ -256,9 +260,7 @@ impl Strip {
 impl Render for Strip {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let yaw = self.heading();
-        if yaw != self.yaw {
-            window.request_animation_frame();
-        }
+        self.drawn = yaw;
         let viewport = window.viewport_size();
         let dpi = window.scale_factor();
         let scale = f32::from(viewport.height) * dpi / HEIGHT;

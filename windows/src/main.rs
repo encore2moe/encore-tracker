@@ -61,7 +61,7 @@ impl GameLanguage {
     }
 }
 
-#[derive(Deserialize, Default, Clone)]
+#[derive(Deserialize, Default, Clone, PartialEq)]
 struct Status {
     packets: i64,
     done: HashMap<String, bool>,
@@ -75,7 +75,7 @@ struct Status {
     tower_clears: Option<TowerClears>,
 }
 
-#[derive(Deserialize, Clone)]
+#[derive(Deserialize, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
 struct TowerClears {
     count: usize,
@@ -84,14 +84,14 @@ struct TowerClears {
     areas: Vec<TowerClearArea>,
 }
 
-#[derive(Deserialize, Clone)]
+#[derive(Deserialize, Clone, PartialEq)]
 struct TowerClearArea {
     difficulty: Option<u32>,
     area: Option<u32>,
     floors: Vec<TowerClearFloor>,
 }
 
-#[derive(Deserialize, Clone)]
+#[derive(Deserialize, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
 struct TowerClearFloor {
     floor_id: u32,
@@ -186,6 +186,14 @@ fn install_npcap(dir: &Path) -> Result<(), String> {
     if npcap_ok() { Ok(()) } else { Err("Npcap was not installed. Press Start capture to try again.".into()) }
 }
 
+#[derive(Default, PartialEq)]
+struct CaptureState {
+    running: bool,
+    installing: bool,
+    no_traffic: bool,
+    log: String,
+}
+
 struct Tracker {
     #[cfg(windows)]
     tweak: tweak::Tweak,
@@ -195,6 +203,7 @@ struct Tracker {
     #[cfg(windows)]
     installing: Arc<AtomicBool>,
     status: Option<Status>,
+    shown: CaptureState,
     tower_expanded: bool,
     body_scroll: ScrollHandle,
     update_version: Option<String>,
@@ -301,6 +310,18 @@ impl Tracker {
             Some(c) => c.try_wait().ok().flatten().is_none(),
             None => false,
         }
+    }
+
+    fn capture_state(&mut self) -> CaptureState {
+        let running = self.running();
+        #[cfg(windows)]
+        let installing = self.installing.load(Ordering::SeqCst);
+        #[cfg(not(windows))]
+        let installing = false;
+        let no_traffic = running
+            && self.started_at.is_some_and(|at| at.elapsed() >= Duration::from_secs(60))
+            && self.status.as_ref().map_or(true, |status| status.packets == 0);
+        CaptureState { running, installing, no_traffic, log: self.last_log.lock().unwrap().clone() }
     }
 }
 
@@ -440,21 +461,16 @@ fn button(id: impl Into<gpui::ElementId>, label: &str, primary: bool) -> gpui::S
 
 impl Render for Tracker {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let running = self.running();
+        self.shown = self.capture_state();
+        let CaptureState { running, installing, no_traffic, ref log } = self.shown;
         let s = self.status.clone().unwrap_or_default();
         let got = s.checklist.iter().filter(|n| s.done.get(*n).copied().unwrap_or(false)).count();
         let total = s.checklist.len();
         let complete = running && total > 0 && got == total;
-        let log = self.last_log.lock().unwrap().clone();
-        #[cfg(windows)]
-        let installing = self.installing.load(Ordering::SeqCst);
         #[cfg(windows)]
         let demo = self.tweak.demo;
         #[cfg(not(windows))]
-        let (installing, demo) = (false, false);
-        let no_traffic = running
-            && self.started_at.is_some_and(|at| at.elapsed() >= Duration::from_secs(60))
-            && self.status.as_ref().map_or(true, |status| status.packets == 0);
+        let demo = false;
 
         let (state, state_color): (String, u32) = if !s.error.is_empty() {
             (format!("Capture failed: {}", s.error), ERROR)
@@ -488,7 +504,7 @@ impl Render for Tracker {
         } else if !s.error.is_empty() {
             Some((s.error.clone(), ERROR))
         } else if !running && !log.is_empty() {
-            Some((log, ERROR))
+            Some((log.clone(), ERROR))
         } else if complete {
             Some(("Click Open import to finish on encore.moe. The link is also copied: if no browser opens, paste it into your browser.".into(), LINK))
         } else if no_traffic {
@@ -651,7 +667,7 @@ fn main() {
                 titlebar: Some(TitlebarOptions { title: Some(SharedString::from("encore.moe Tracker")), ..Default::default() }),
                 ..Default::default()
             },
-            |_, cx| {
+            |window, cx| {
                 cx.new(|cx| {
                     let session = session_id();
                     let mut t = Tracker {
@@ -663,6 +679,7 @@ fn main() {
                         #[cfg(windows)]
                         installing: Arc::default(),
                         status: None,
+                        shown: CaptureState::default(),
                         tower_expanded: false,
                         body_scroll: ScrollHandle::new(),
                         update_version: None,
@@ -690,8 +707,28 @@ fn main() {
                         }
                         cx.background_executor().timer(Duration::from_secs(15 * 60)).await;
                     }).detach();
-                    cx.spawn(async move |this, cx| loop {
+                    let mut waited = 0;
+                    cx.spawn_in(window, async move |this, cx| loop {
                         cx.background_executor().timer(Duration::from_secs(1)).await;
+                        // Check focus and local changes even between background polls.
+                        waited += 1;
+                        let Ok(poll) = this.update_in(cx, |t: &mut Tracker, window, cx| {
+                            #[cfg(windows)]
+                            if t.want || t.installing.load(Ordering::SeqCst) {
+                                return true;
+                            }
+                            if window.is_window_active() || waited == 5 {
+                                return true;
+                            }
+                            if t.capture_state() != t.shown {
+                                cx.notify();
+                            }
+                            false
+                        }) else { break };
+                        if !poll {
+                            continue;
+                        }
+                        waited = 0;
                         let polled = session.clone();
                         let status = cx.background_executor().spawn(async move { fetch_status(&polled) }).await;
                         if this.update(cx, |t: &mut Tracker, cx: &mut Context<Tracker>| {
@@ -699,10 +736,15 @@ fn main() {
                             if t.want && !t.installing.load(Ordering::SeqCst) && npcap_ok() {
                                 t.start();
                             }
-                            if status.is_some() || !t.running() {
+                            let state = t.capture_state();
+                            let mut changed = state != t.shown;
+                            if status.is_some() || !state.running {
+                                changed |= t.status != status;
                                 t.status = status;
                             }
-                            cx.notify();
+                            if changed {
+                                cx.notify();
+                            }
                         }).is_err() {
                             break;
                         }
