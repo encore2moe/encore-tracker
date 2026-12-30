@@ -59,4 +59,5 @@ The lockfile keeps `libc` at 0.2.189 and `mio` at 1.2.4 for GPUI 0.2.2's Linux d
 ## Windows and Android
 
 - **Windows.** Build the relay-only `map-tracker.exe` from `../webui/tools/map-tracker`, gzip it into `windows/tracker/map-tracker.exe.gz`, then run `cargo build --locked --release -j 1` from `windows/`. Update `GPUI_FXC_PATH` in `windows/.cargo/config.toml` if the Windows SDK is in a different location.
+  For local test builds, set `ENCORE_RELAY` (full relay URL) and `ENCORE_SITE` (site base URL) before building. Unset variables use the production defaults.
 - **Android.** Follow the Android NDK section of `../webui/tools/map-tracker/README.md` for the ARM64 relay binary. Put it at `android/app/src/main/jniLibs/arm64-v8a/libtracker.so`. From `android/`, run `./gradlew assembleRelease` or `gradlew.bat assembleRelease` on Windows with release signing configured. Check the APK contains `lib/arm64-v8a/libtracker.so`.
